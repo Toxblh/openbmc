@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0+
+
+/ {
+	leds {
+		uid {
+			label = "platform:blue:uid";
+			gpios = <&gpio ASPEED_GPIO(N, 4) GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+		};
+	};
+};
