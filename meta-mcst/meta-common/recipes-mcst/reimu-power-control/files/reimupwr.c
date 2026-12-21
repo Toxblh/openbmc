@@ -31,6 +31,17 @@ static int s_update_delay_init(void)
     return s_update_delay;
 }
 
+/* libreimu 0006; here too, for a reimu.h without it */
+int reimu_dbus_property_str_is(const char *service, const char *object, const char *interface, const char *property, const char *value);
+
+/* 0 when the property has the value. Set only when it hasn't (or can't be
+ * read): the state managers log every set as a change, and act on it */
+static int state_to(const char *service, const char *object, const char *property, const char *value, int changed)
+{
+    if (!changed && reimu_dbus_property_str_is(service, object, service, property, value) == 1) return 0;
+    return reimu_dbus_set_property_str(service, object, service, property, value);
+}
+
 int success = 0;
 static void set_power_state_on_dbus(int pgood, int changed)
 {
@@ -44,7 +55,7 @@ static void set_power_state_on_dbus(int pgood, int changed)
 
     /* what runs while the platform is powered (reimu-platform-on.target: the
      * sensors' instantiator, the FRU ID read at power-on): on a change only
-     * (the states are re-asserted every 10 s) */
+     * (the states are looked at again every 10 s) */
     static int managed = -1;
     if (changed || managed != pgood)
     {
@@ -54,12 +65,12 @@ static void set_power_state_on_dbus(int pgood, int changed)
 
     int rv;
     success = 1;
-    if ((rv = reimu_dbus_set_property_str("xyz.openbmc_project.State.Host", "/xyz/openbmc_project/state/host0", "xyz.openbmc_project.State.Host", "CurrentHostState", state)) != 0)
+    if ((rv = state_to("xyz.openbmc_project.State.Host", "/xyz/openbmc_project/state/host0", "CurrentHostState", state, changed)) != 0)
     {
         reimu_message(stderr, "Warning: (%s) Can't set host state to %s (error %d), deferring...\n", reimu_gettime(), state, rv);
         success = 0;
     }
-    if ((rv = reimu_dbus_set_property_str("xyz.openbmc_project.State.Chassis", "/xyz/openbmc_project/state/chassis0", "xyz.openbmc_project.State.Chassis", "CurrentPowerState", cstate)) != 0)
+    if ((rv = state_to("xyz.openbmc_project.State.Chassis", "/xyz/openbmc_project/state/chassis0", "CurrentPowerState", cstate, changed)) != 0)
     {
         reimu_message(stderr, "Warning: (%s) Can't set chassis power state to %s (error %d), deferring...\n", reimu_gettime(), cstate, rv);
         success = 0;
@@ -135,7 +146,7 @@ int main(void)
             }
         }
         if (update_delay >= 0) --update_delay;
-        /* every 10 s again: a state manager that restarted (crash, restart
+        /* every 10 s looked at again, set if not as it should be: a state manager that restarted (crash, restart
          * policy) starts from its own idea of the state, Off */
         if (++reassert >= 10)
         {

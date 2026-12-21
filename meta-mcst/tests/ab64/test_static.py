@@ -1112,6 +1112,24 @@ def _(ctx):
     sub(ctx, SERVER_CTL, "        if (monotonic_ms() >= start + delay) break;\n", "")
 
 
+REIMUPWR = "meta-mcst/meta-common/recipes-mcst/reimu-power-control/files/reimupwr.c"
+
+
+@check("S77", 150, "reimupwr (unit/test_reimupwr.c): the host and chassis states set on a change or when a state manager lost them, not every 10 s")
+def s77(ctx):
+    return unit_test(ctx, "test_reimupwr", REIMUPWR)
+
+
+@mutant("S77", "set every 10 s")
+def _(ctx):
+    sub(ctx, REIMUPWR, "if (!changed && ", "if (0 && ")
+
+
+@mutant("S77", "a restarted state manager left with Off")
+def _(ctx):
+    sub(ctx, REIMUPWR, "if (++reassert >= 10)", "if (0)")
+
+
 @check("S72", 72, "overheatd (unit/test_ladder.c): no action while the last run's press holds the button line, none lost, not kept out for good")
 def s72(ctx):
     ok, detail = unit_test(ctx, "test_ladder", OHD, "-lfdt")

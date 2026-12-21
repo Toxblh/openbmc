@@ -1,0 +1,55 @@
+From: REIMU A/B <reimu@localhost>
+Subject: [PATCH] reimu_dbus: compare a string property
+
+reimu_dbus_property_str_is(): for a caller that sets a property only when it
+is not so already (phosphor-state-manager logs every set as a change).
+
+---
+diff --git a/reimu.h b/reimu.h
+index d88debd..b84bfdf 100644
+--- a/reimu.h
++++ b/reimu.h
+@@ -67,6 +67,7 @@ void reimu_dbus_manage_service(const char *service, const char *command);
+ int reimu_dbus_set_property_str(const char *service, const char *object, const char *interface, const char *property, const char *value);
+ int reimu_dbus_set_property_bool(const char *service, const char *object, const char *interface, const char *property, int value);
+ int reimu_dbus_get_property_bool(const char *service, const char *object, const char *interface, const char *property);
++int reimu_dbus_property_str_is(const char *service, const char *object, const char *interface, const char *property, const char *value);
+ int reimu_dbus_call_method(const char *destination, const char *path, const char *iface, const char *method);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/reimu_dbus.c b/reimu_dbus.c
+index 4cfed9c..42ae1dc 100644
+--- a/reimu_dbus.c
++++ b/reimu_dbus.c
+@@ -1,5 +1,6 @@
+ #include "reimu.h"
+ #include <dbus/dbus.h>
++#include <string.h>
+ 
+ DBusConnection *reimu_dbus_conn = NULL;
+ DBusMessage *reimu_dbus_msg = NULL;
+@@ -109,6 +110,23 @@ int reimu_dbus_get_property_bool(const char *service, const char *object, const
+     return (value.bool_val) ? 1: 0;
+ }
+ 
++/* 1: the property is this string, 0: another one, -1: can't be read */
++int reimu_dbus_property_str_is(const char *service, const char *object, const char *interface, const char *property, const char *value)
++{
++    if(reimu_init_dbus(service, object, "org.freedesktop.DBus.Properties", "Get")) return -1;
++    if(reimu_init_dbus_request(interface, property)) return -1;
++    if(reimu_get_dbus_reply()) return -1;
++
++    const char *now;
++    DBusMessageIter dbus_iter, dbus_subiter;
++    if (!dbus_message_iter_init(reimu_dbus_reply, &dbus_iter)) return -1;
++    if (dbus_message_iter_get_arg_type (&dbus_iter) != DBUS_TYPE_VARIANT) return -1;
++    dbus_message_iter_recurse (&dbus_iter,&dbus_subiter);
++    if (dbus_message_iter_get_arg_type (&dbus_subiter) != DBUS_TYPE_STRING) return -1;
++    dbus_message_iter_get_basic(&dbus_subiter, &now);
++    return !strcmp(now, value);
++}
++
+ int reimu_dbus_call_method(const char *destination, const char *path, const char *iface, const char *method)
+ {
+     if(reimu_init_dbus(destination, path, iface, method)) return 20;

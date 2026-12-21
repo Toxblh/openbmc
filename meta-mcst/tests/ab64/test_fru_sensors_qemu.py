@@ -708,7 +708,11 @@ def t_hoston():
         s = b.wait(lambda: EXPECT_SENSORS <= set(b.sensors()), 120, 3)
         check(bool(s), "sensors on D-Bus %s" % sorted(b.sensors()))
         view_vs_bmcweb()
-        time.sleep(10)
+        count = "journalctl -b -o cat | grep -cE 'Change to (Chassis Power|Host) State'"
+        n = b.out(count).strip()
+        time.sleep(35)
+        m = b.out(count).strip()
+        check(n == m, "nothing changed for 35 s: no new state lines in the journal (%s -> %s)" % (n, m))
         jp = journal(b, "reimu-fru-power")
         check("FRU ID read:" not in jp, "reimu-fru-power: FRU ID not read again (%s)" % jp.strip()[-100:])
         check(b.out("journalctl -b -o cat | grep -c 'FRU ID read:'").strip() == "1", "FRU EEPROM read once")
