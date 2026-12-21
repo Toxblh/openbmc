@@ -25,6 +25,13 @@
 #   4. reimu-ab rwfs-init: the rwfs erased (checked), the settings put in
 #   5. reimu-ab verify: both slots re-read against their digests
 #   Reboot only with --reboot (it resets the platform: a SoC reset).
+# In both modes the new firmware takes the BMC's network settings and root
+# password from the stock one: it answers where the stock one did (a static
+# address behind a port forward), not on DHCP with the default password. If
+# this tool can't log in to it, it reboots into the stock firmware by itself
+# after REIMU_RETURN_MIN minutes (15): the watchdog alone doesn't, a system
+# that is up but unreachable feeds it.
+# REIMU_ACCEPT_VERSION=VERSION: also start on this rebuilt stock firmware.
 # EXTRA_CMDLINE: more for the new kernel's command line (netconsole=...).
 set -eu
 mode=${1:?test or install}; bmc=${2:?BMC}; kx=${3:?KEXEC.tar}; upd=${4:-}; reboot=${5:-}
@@ -47,7 +54,9 @@ wait_up() { # until ssh answers (the new firmware after kexec)
 }
 
 say "on the stock firmware: $(r 'cat /etc/os-release | sed -n s/^VERSION_ID=//p; uname -r' | tr '\n' ' ')"
-r 'grep -q "^VERSION_ID=reimu-1.0.2$" /etc/os-release' || { echo "not the stock REIMU 1.0.2 firmware" >&2; exit 1; }
+ver=$(r 'sed -n s/^VERSION_ID=//p /etc/os-release')
+[ "$ver" = reimu-1.0.2 ] || [ -n "$ver" -a "$ver" = "${REIMU_ACCEPT_VERSION:-}" ] || {
+    echo "not the stock REIMU 1.0.2 firmware but '$ver' (a rebuilt one: REIMU_ACCEPT_VERSION='$ver', after a look at it)" >&2; exit 1; }
 w=$(mktemp -d); trap 'rm -rf "$w" ${ap:-}' EXIT
 tar -xf "$kx" -C "$w"
 # U-Boot puts the MAC addresses into the device tree at bootm; kexec doesn't:
@@ -75,6 +84,61 @@ if [ "$mode" = install ]; then
     cp "$w/settings.tar" "$keep"
     echo "settings: $(tar -tf "$w/settings.tar" | wc -l | tr -d ' ') files, a copy in $keep"
 fi
+
+# what the new firmware needs before anybody can log in, as a tar the
+# initramfs (reimu-ab-rofs) unpacks into the rwfs in RAM
+hook=
+for f in "$(dirname "$0")/reimu-ab-rofs" "$(dirname "$0")/../../meta-ab64/recipes-phosphor/initrdscripts/files/reimu-ab-rofs"; do
+    [ -f "$f" ] && { hook=$f; break; }
+done
+[ -n "$hook" ] || { echo "reimu-ab-rofs not found next to this tool" >&2; exit 1; }
+ret=${REIMU_RETURN_MIN:-15}
+case $ret in ''|*[!0-9]*) echo "REIMU_RETURN_MIN: minutes" >&2; exit 2;; esac
+r "set -e; umask 077; s=/tmp/ab/seed; rm -rf \$s; u=\$s/etc/systemd/system
+   mkdir -p \$u/sysinit.target.wants \$s/etc/systemd/network \$s/etc/reimu-seed
+   for f in /etc/systemd/network/00-bmc-eth*.network; do [ ! -f \$f ] || cp \$f \$s/etc/systemd/network/; done
+   sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow > \$s/etc/reimu-seed/root
+   grep -q '^[\$]' \$s/etc/reimu-seed/root
+   cat > \$u/reimu-seed.service <<'EOF'
+[Unit]
+Description=root's password from the previous firmware
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target sockets.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sed -i \"s|^root:[^:]*:|root:\$\$(cat /etc/reimu-seed/root):|\" /etc/shadow'
+EOF
+   cat > \$u/reimu-return.service <<'EOF'
+[Unit]
+Description=Reboot into the firmware on the flash unless somebody logs in
+DefaultDependencies=no
+[Service]
+ExecStart=/bin/sh -c 'sleep $((ret * 60)); systemctl reboot'
+EOF
+   for n in seed return; do ln -s ../reimu-\$n.service \$u/sysinit.target.wants/; done
+   chmod -R go+rX \$s; chmod 600 \$s/etc/reimu-seed/root
+   cd \$s && tar -cf /tmp/ab/seed.tar etc"
+r 'cat /tmp/ab/seed.tar' > "$w/seed.tar"
+echo "network and root password taken along: $(r 'cd /tmp/ab/seed/etc/systemd/network && ls' | tr '\n' ' ')"
+# appended to the initrd as one more cpio (newc) archive, by hand: the kernel
+# unpacks them in order, the later file wins (so the hook of an older image is
+# replaced by this one, which knows the seed)
+pad() { n=$(((4 - $1 % 4) % 4)); [ $n = 0 ] || head -c $n /dev/zero; }   # (macOS: no head -c 0)
+newc() { # NAME FILE
+    sz=$(($(wc -c < "$2"))); nl=$((${#1} + 1))
+    printf '070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%s\0' 0 33152 0 0 1 0 $sz 0 0 0 0 $nl 0 "$1"
+    pad $((110 + nl))
+    cat "$2"; pad $sz
+}
+{
+    pad $(($(wc -c < "$w/initrd")))
+    newc reimu-ab-rofs "$hook"; newc reimu-seed.tar "$w/seed.tar"; : > "$w/empty"; newc 'TRAILER!!!' "$w/empty"
+} > "$w/more"
+put "$w/more" /tmp/ab/more
+r 'cat /tmp/ab/more >> /tmp/ab/initrd && sha256sum < /tmp/ab/initrd | cut -d" " -f1' > "$w/sum"
+[ "$(cat "$w/sum")" = "$(cat "$w/initrd" "$w/more" | shasum -a 256 | cut -d' ' -f1)" ] || { echo "the initrd on the BMC differs" >&2; exit 1; }
 
 # the platform's device tree and FRU data, read by mcst-fruid from the PNS
 # flash at a cold boot of the BMC only (after a kexec the flash is the
@@ -106,6 +170,7 @@ sleep 15
 wait_up
 say "new firmware: $(r 'uname -r; cat /run/initramfs/reimu-ab; sed -n s/^VERSION_ID=//p /etc/os-release' | tr '\n' ' ')"
 r 'grep -qw '"$extra"' /proc/cmdline' || { echo "not the new firmware?" >&2; exit 1; }
+r 'systemctl stop reimu-return'   # logged in: it stays
 r 'tar -xf - -C /etc/ssh' < "$w/hostkeys.tar"
 if [ -s "$w/volatile.tar" ]; then
     put "$w/volatile.tar" /tmp/volatile.tar
@@ -119,6 +184,13 @@ fi
 say "copying the update and the settings"
 put "$upd" /tmp/reimu-ab.tar
 put "$w/settings.tar" /tmp/settings.tar
+# the network settings and the password as they run now (this firmware's shadow)
+# umask 022: the tar has no entries for etc, usr, var, ...; made 0700 here they
+# would hide the rofs's from every service that isn't root (no network)
+r 'set -e; d=/tmp/settings; rm -rf $d; mkdir -m 700 $d; umask 022; tar -xf /tmp/settings.tar -C $d; mkdir -p $d/etc/systemd/network
+   for f in /etc/systemd/network/00-bmc-eth*.network; do [ ! -f $f ] || cp -p $f $d/etc/systemd/network/; done
+   cp -p /etc/shadow $d/etc/shadow; cd $d; umask 077; rm -f /tmp/settings.tar; tar -cf /tmp/settings.tar *'
+r 'cat /tmp/settings.tar' > "$w/settings.tar"
 r 'sha256sum /tmp/reimu-ab.tar /tmp/settings.tar' | sed 's/^/  BMC: /'
 shasum -a 256 "$upd" "$w/settings.tar" | sed 's/^/  here: /'
 say "1/4 A/B environment"; r 'reimu-ab setup-env'

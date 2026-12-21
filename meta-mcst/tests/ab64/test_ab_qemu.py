@@ -58,6 +58,13 @@ starts from a fresh copy of ab.mtd. Tests (all by default):
               firmware boots; then the first install from the stock firmware
               (kexec into the new image from RAM, write both slots, the A/B
               environment, the settings), the new firmware boots
+  remote      a BMC reached only at its own static address (a port forward),
+              with its own root password, on a rebuilt stock firmware
+              (reimu-1.0.2-8-g...-dirty): refused unless that version is named;
+              the RAM firmware answers at the same address with the same
+              password; when nobody gets in, it reboots into the stock one
+  remote-install  the install on that BMC: the address and the password are
+              still its own from the flash
 """
 import base64, hashlib, json, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -245,12 +252,12 @@ class Bmc:
         return self.ssh(cmd, timeout).stdout
 
 
-def ssh_cmd(*args):
+def ssh_cmd(*args, pw="0penBmc"):
     """ssh to the QEMU BMC as root/0penBmc: the password through SSH_ASKPASS
     (sshpass gets confused when stdin is a file)"""
-    a = os.path.join(W, ".askpass")
+    a = os.path.join(W, ".askpass" if pw == "0penBmc" else ".askpass-" + pw)
     if not os.path.exists(a):
-        open(a, "w").write("#!/bin/sh\necho 0penBmc\n")
+        open(a, "w").write("#!/bin/sh\necho %s\n" % pw)
         os.chmod(a, 0o755)
     env = dict(os.environ, SSH_ASKPASS=a, SSH_ASKPASS_REQUIRE="force", DISPLAY="x")
     return ["ssh", "-p", str(SSH), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
@@ -893,6 +900,95 @@ def t_stock():
         b.stop()
 
 
+def t_remote(install=False):
+    parts = [("u-boot.bin", 0), ("u-boot-env.bin", 0xe0000), ("kernel.bin", 0x100000),
+             ("rofs.bin", 0x680000), ("rwfs.bin", 0x3000000)]
+    img = os.path.join(W, "remote%s.mtd" % ("-install" if install else ""))
+    flash = bytearray(b"\xff" * 0x4000000)
+    for f, off in parts:
+        d = open(os.path.join(STOCK, f), "rb").read()
+        flash[off:off + len(d)] = d
+    open(img, "wb").write(flash)
+    ip, pw, ver = "10.0.2.77", "Remote-Pw1", "reimu-1.0.2-8-gabcdef0123-dirty"
+    tool = os.path.join(TOOLS, "reimu-ab-from-stock")
+    kx = os.path.join(W, "reimu-ab-kexec.tar")
+
+    def run(cmd, p=pw):
+        c, env = ssh_cmd("-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", cmd, pw=p)
+        try:
+            return subprocess.run(c, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(c, 255, "", "timeout")
+
+    def up(kernel, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            if run("uname -r").stdout.startswith(kernel):
+                return True
+            time.sleep(5)
+        return False
+
+    def start(**kv):
+        env = dict(os.environ, SSHPASS=pw, **kv)
+        r = subprocess.run([tool, "test", "127.0.0.1:%d" % SSH, kx], env=env, capture_output=True, text=True, timeout=1500)
+        print("    " + (r.stdout + r.stderr).strip()[-700:].replace("\n", "\n    "))
+        return r
+
+    b = Bmc("remote-install" if install else "remote", img).start()
+    try:
+        check(b.wait_ssh(500), "stock firmware up")
+        b.ssh("""printf '[Match]\\nName=eth0\\n[Network]\\nDHCP=false\\nLinkLocalAddressing=fallback\\nAddress=%s/24\\nGateway=10.0.2.2\\n' > /etc/systemd/network/00-bmc-eth0.network
+                 cp /etc/os-release /tmp/o; rm -f /etc/os-release; sed 's/^VERSION_ID=.*/VERSION_ID=%s/' /tmp/o > /etc/os-release
+                 echo 'root:%s' | chpasswd; sync""" % (ip, ver, pw))
+        b.stop()
+        b.start()
+        time.sleep(3)
+        b.fwd(ip)
+        check(up("5.10", 500), "stock up at its static address with its own password")
+        if install:
+            env = dict(os.environ, SSHPASS=pw, REIMU_ACCEPT_VERSION=ver, SETTINGS_KEEP=os.path.join(W, "remote-settings.tar"))
+            r = subprocess.run([tool, "install", "127.0.0.1:%d" % SSH, kx, os.path.join(W, "reimu-ab.tar"), "--reboot"],
+                               env=env, capture_output=True, text=True, timeout=3600)
+            print("    " + (r.stdout + r.stderr).strip()[-900:].replace("\n", "\n    "))
+            check(r.returncode == 0, "installed from the rebuilt stock firmware")
+            time.sleep(30)
+            check(up("6.18", 500), "from the flash: the same address, the same password")
+            check(run("cat /run/initramfs/reimu-ab").stdout.strip() == "kernel=a rofs=a state=ok", "slot A from the flash")
+            check(run("stat -c %a / /etc /usr /var /var/lib /home").stdout.split() == ["755"] * 6, "the settings' parent directories open to every service")
+            check(run("true", "0penBmc").returncode != 0, "the default password refused")
+            check(run("systemctl show -p LoadState --value reimu-return").stdout.strip() == "not-found", "no timed reboot in the installed system")
+            return
+        r = start()
+        check(r.returncode != 0 and up("5.10", 60), "a version that isn't the stock one: refused, still running")
+        r = start(REIMU_ACCEPT_VERSION=ver)
+        check(r.returncode == 0, "test mode with the version named")
+        check(up("6.18", 60), "the RAM firmware at the same address, the same password")
+        check(run("true", "0penBmc").returncode != 0, "the default password refused")
+        check(run("systemctl show -p LoadState -p ActiveState --value reimu-return").stdout.split() == ["loaded", "inactive"], "the way back switched off once logged in")
+        check(up("6.18", 5) and not time.sleep(200) and up("6.18", 60), "keeps running")
+        run("reboot")
+        time.sleep(30)
+        check(up("5.10", 500), "a reboot: the stock firmware, its address and password")
+        # nobody gets in: the forward gone right after the kexec
+        env = dict(os.environ, SSHPASS=pw, REIMU_ACCEPT_VERSION=ver, REIMU_RETURN_MIN="6")
+        p = subprocess.Popen([tool, "test", "127.0.0.1:%d" % SSH, kx], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        n = len(b.console())
+        for line in p.stdout:
+            if "kexec into" in line:
+                break
+        check(b.wait_console(r"Linux version 6\.18", 200, n) is not None, "RAM firmware starting again")
+        p.kill()
+        m = len(b.console())
+        check(b.wait_console(r"U-Boot 20", 900, m) is not None, "nobody logged in: it reboots by itself")
+        check(up("5.10", 500), "back on the stock firmware")
+    finally:
+        b.stop()
+
+
+def t_remote_install():
+    t_remote(install=True)
+
+
 def wait_env(b, want, timeout=90):
     """until the environment has these values (reimu-ab.service ran)"""
     end = time.time() + timeout
@@ -1309,7 +1405,7 @@ def t_solcut():
 TESTS = [("boot", t_boot), ("memory", t_memory), ("regress", t_regress), ("update", t_update), ("ota", t_ota), ("settings", t_settings),
          ("badkernel", t_badkernel), ("badrofs", t_badrofs), ("hang", t_hang), ("ubdelay", t_ubdelay), ("fallback", t_fallback),
          ("fallcut", t_fallcut), ("flashfail", t_flashfail), ("solcut", t_solcut), ("restorecut", t_restorecut),
-         ("restorecut-a", t_restorecut_a), ("stock", t_stock)]
+         ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install)]
 
 if __name__ == "__main__":
     for name, fn in TESTS:

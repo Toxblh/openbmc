@@ -11,10 +11,11 @@ n=reimu-ab-$ver; d=$out/$n
 python3 "$here/check-image.py" "$deploy/reimu-ab.tar"
 mkdir -p "$d"
 cp "$deploy/reimu-ab.tar" "$deploy/reimu-ab-kexec.tar" "$d/"
-cp "$here/reimu-ab-from-stock" "$here/backup-stock.sh" "$tests/board-check.sh" "$d/"
+cp "$here/reimu-ab-from-stock" "$here/backup-stock.sh" "$tests/board-check.sh" \
+    "$here/../../meta-ab64/recipes-phosphor/initrdscripts/files/reimu-ab-rofs" "$d/"
 sed "s/@VERSION@/$ver/g" "$here/INSTALL.ru.md" > "$d/README.md"
 chmod +x "$d/reimu-ab-from-stock" "$d/backup-stock.sh"
-(cd "$d" && sha256sum reimu-ab.tar reimu-ab-kexec.tar reimu-ab-from-stock backup-stock.sh board-check.sh > SHA256SUMS)
+(cd "$d" && sha256sum reimu-ab.tar reimu-ab-kexec.tar reimu-ab-from-stock backup-stock.sh board-check.sh reimu-ab-rofs > SHA256SUMS)
 tar -C "$out" -czf "$out/$n.tar.gz" "$n"
 (cd "$out" && sha256sum "$n.tar.gz" > "$n.tar.gz.sha256")
 cp "$deploy/reimu-ab.tar" "$out/$ver.tar"

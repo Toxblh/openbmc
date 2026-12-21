@@ -5,7 +5,8 @@
 #   backup-stock.sh BMC [DIR]     (default DIR: ./backup-<date>)
 #
 # BMC: [user@]host[:port]. SSHPASS set: password login through SSH_ASKPASS.
-# Stops if the BMC isn't stock 1.0.2 or its U-Boot isn't the tested one.
+# Stops if the BMC isn't stock 1.0.2 (or the version in REIMU_ACCEPT_VERSION)
+# or its U-Boot isn't the tested one.
 set -eu
 UBOOT_SHA=1ef70f586108d7e486d11993938001c2dd1529652c2108f3a99edbf0534e2eb0
 bmc=${1:?BMC}; dir=${2:-./backup-$(date +%Y%m%d-%H%M%S)}
@@ -24,7 +25,8 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 
 stop() { echo "STOP: $*" >&2; exit 1; }
 
 ver=$(r 'sed -n s/^VERSION_ID=//p /etc/os-release')
-[ "$ver" = reimu-1.0.2 ] || stop "firmware is '$ver', not the stock reimu-1.0.2"
+[ "$ver" = reimu-1.0.2 ] || [ -n "$ver" -a "$ver" = "${REIMU_ACCEPT_VERSION:-}" ] ||
+    stop "firmware is '$ver', not the stock reimu-1.0.2 (a rebuilt one, to back it up anyway: REIMU_ACCEPT_VERSION='$ver')"
 echo "firmware: $ver"
 r 'grep -q "\"u-boot\"" /proc/mtd && grep -q "\"rofs\"" /proc/mtd' || stop "not the stock flash layout"
 [ "$(r 'grep -c . /proc/mtd')" -ge 6 ] || stop "not the stock flash layout"

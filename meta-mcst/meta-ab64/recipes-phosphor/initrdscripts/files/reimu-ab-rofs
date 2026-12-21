@@ -61,3 +61,9 @@ if grep -qwE 'reimu\.(ram|test)' /proc/cmdline; then
 	force_rwfst_jffs2=n rwfst=none rwfs= rwdev=/dev/null
 	echo overlay-filesystem-in-ram >> $optfile
 fi
+# reimu-ab-from-stock: the network settings, the root password and the timed
+# way back, from the firmware that started this one (into the rwfs, in RAM)
+if [ -s /reimu-seed.tar ] && grep -qwE 'reimu\.(ram|test)' /proc/cmdline; then
+	mkdir -p $upper
+	tar -xf /reimu-seed.tar -C $upper || echo "reimu-ab: /reimu-seed.tar: can't unpack"
+fi
