@@ -45,7 +45,19 @@ if [ -n "${SSHPASS:-}" ]; then
     # the password only: no keys, no agent (a locked one makes every connection wait)
     SSHO="$SSHO -o IdentityAgent=none -o PubkeyAuthentication=no"
 fi
-r() { ssh -p $port $SSHO $host "$@"; }
+# A login refused (some BMCs' pam_ldap refuses the right password now and
+# then) is tried again; nothing ran then. Any other failure is the caller's.
+rerr=$(mktemp)
+r() {
+    n=0
+    while :; do
+        ssh -p $port $SSHO $host "$@" 2>"$rerr"; rc=$?
+        if [ $rc = 255 ] && grep -q 'Permission denied' "$rerr" && [ $n -lt 8 ]; then
+            n=$((n + 1)); sleep 3; continue
+        fi
+        cat "$rerr" >&2; return $rc
+    done
+}
 put() { r "cat > '$2'" < "$1"; }   # no sftp-server on the BMC
 say() { printf '\n== %s\n' "$*"; }
 wait_up() { # until ssh answers (the new firmware after kexec)
@@ -57,7 +69,7 @@ say "on the stock firmware: $(r 'cat /etc/os-release | sed -n s/^VERSION_ID=//p;
 ver=$(r 'sed -n s/^VERSION_ID=//p /etc/os-release')
 [ "$ver" = reimu-1.0.2 ] || [ -n "$ver" -a "$ver" = "${REIMU_ACCEPT_VERSION:-}" ] || {
     echo "not the stock REIMU 1.0.2 firmware but '$ver' (a rebuilt one: REIMU_ACCEPT_VERSION='$ver', after a look at it)" >&2; exit 1; }
-w=$(mktemp -d); trap 'rm -rf "$w" ${ap:-}' EXIT
+w=$(mktemp -d); trap 'rm -rf "$w" "$rerr" ${ap:-}' EXIT
 tar -xf "$kx" -C "$w"
 # U-Boot puts the MAC addresses into the device tree at bootm; kexec doesn't:
 # the board's ones (U-Boot environment) into both device trees
