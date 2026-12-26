@@ -160,12 +160,25 @@ r '[ "$(cat /sys/kernel/kexec_loaded)" = 1 ]'
 # WDT1 (watchdog0; never watchdog1: second-flash boot) for 15 min: the new
 # kernel feeds it until its systemd takes it over
 r 'busybox watchdog -T 900 -t 100000 /dev/watchdog0'
+# WDT2: some boards' U-Boot arms it (the 4E8CB-MSWTX: 30 s) and their stock
+# kernel feeds it; the new kernel leaves WDT2 alone (disabled in its device
+# tree): it is stopped at the very last moment before the kexec, WDT1 stays
+# the dead-man switch. (Its enable bit only: a running counter of 0 resets.)
+r 'cat > /tmp/ab/wdt2-off <<"EOF"
+#!/bin/sh
+c=$(devmem 0x1e78502c 32) || exit 0
+[ $((c & 1)) = 1 ] && devmem 0x1e78502c 32 $((c & ~1))
+exit 0
+EOF
+chmod +x /tmp/ab/wdt2-off; grep -qx AST2500 /sys/devices/soc0/family || : > /tmp/ab/wdt2-off'
+w2=$(r 'devmem 0x1e78502c 32 2>/dev/null' | tr -d '\r')
+case $w2 in *[13579bBdDfF]) echo "WDT2 is running (control $w2): stopped right before the kexec";; esac
 # the drivers without .shutdown (video, USB gadget, NICs) keep their DMA
 # going over a kexec: stop them; file systems read-only instead of a shutdown
 r 'for u in start-ipkvm reimu-kvm bmcweb $(systemctl list-units --plain --no-legend "reimu-webdev*" | cut -d" " -f1); do systemctl stop $u 2>/dev/null; done
    for g in /sys/kernel/config/usb_gadget/*/UDC; do echo > $g 2>/dev/null; done
    sync; echo u > /proc/sysrq-trigger; sync
-   (sleep 2; ip link set eth1 down; ip link set eth0 down; /tmp/ab/kexec -e) >/dev/null 2>&1 &' || true
+   (sleep 2; ip link set eth1 down; ip link set eth0 down; /tmp/ab/wdt2-off; /tmp/ab/kexec -e) >/dev/null 2>&1 &' || true
 sleep 15
 wait_up
 say "new firmware: $(r 'uname -r; cat /run/initramfs/reimu-ab; sed -n s/^VERSION_ID=//p /etc/os-release' | tr '\n' ' ')"

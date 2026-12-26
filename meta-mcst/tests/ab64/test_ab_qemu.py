@@ -960,10 +960,17 @@ def t_remote(install=False):
             return
         r = start()
         check(r.returncode != 0 and up("5.10", 60), "a version that isn't the stock one: refused, still running")
+        # WDT2 armed as the 4E8CB-MSWTX's U-Boot does (there for 30 s, fed by its
+        # stock kernel; here 240 s, nothing feeds it): the RAM firmware doesn't
+        # feed WDT2 either, so the tool must stop it before the kexec
+        run("devmem 0x1e785024 32 240000000; devmem 0x1e785028 32 0x4755; devmem 0x1e78502c 32 0x13")
+        check(run("devmem 0x1e78502c 32").stdout.strip().lower() == "0x00000013", "WDT2 armed on the stock firmware")
         r = start(REIMU_ACCEPT_VERSION=ver)
         check(r.returncode == 0, "test mode with the version named")
         check(up("6.18", 60), "the RAM firmware at the same address, the same password")
         check(run("true", "0penBmc").returncode != 0, "the default password refused")
+        w = run("devmem 0x1e78502c 32").stdout.strip()
+        check(w and not int(w, 16) & 1, "WDT2 stopped before the kexec (ctrl %s)" % w)
         check(run("systemctl show -p LoadState -p ActiveState --value reimu-return").stdout.split() == ["loaded", "inactive"], "the way back switched off once logged in")
         check(up("6.18", 5) and not time.sleep(200) and up("6.18", 60), "keeps running")
         run("reboot")
