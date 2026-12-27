@@ -84,6 +84,7 @@ export async function directTicket() {
 }
 
 export class DirectKvm extends EventTarget {
+  static openTimeoutMs = 6000;
   constructor(screen, ticket) {
     super();
     this._screen = screen;
@@ -117,18 +118,28 @@ export class DirectKvm extends EventTarget {
 
     const ws = (this._ws = new WebSocket(`wss://${location.hostname}:${ticket.port}/kvm?t=${ticket.ticket}`));
     ws.binaryType = "arraybuffer";
+    // a port nobody forwards (only HTTPS reaches a BMC behind NAT) drops the
+    // SYN: the socket would wait for minutes, the page "подключение…" all
+    // that time (4E8CB-MSWTX remote, bug 165). Not open in 6 s: given up
+    this._openTimer = setTimeout(() => {
+      if (ws.readyState !== WebSocket.CONNECTING) return;
+      this._timedOut = true;
+      ws.close();
+    }, DirectKvm.openTimeoutMs);
     ws.onopen = () => {
+      clearTimeout(this._openTimer);
       this._rfbConnectionState = "connected";
       this._applyView();
       this.dispatchEvent(new CustomEvent("connect"));
     };
     ws.onclose = (e) => {
+      clearTimeout(this._openTimer);
       this._h264Stop();
       const was = this._rfbConnectionState;
       this._rfbConnectionState = "disconnected";
       this._unbindInput();
       this._wrap.remove();
-      this.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: this._closing || false, opened: was === "connected", code: e.code } }));
+      this.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: this._closing || false, opened: was === "connected", code: e.code, timedOut: this._timedOut || false } }));
     };
     ws.onmessage = (e) => this._message(e.data);
   }

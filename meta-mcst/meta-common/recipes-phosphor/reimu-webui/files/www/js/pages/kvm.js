@@ -488,9 +488,17 @@ function connectDirect(ticket) {
     setSource(null);
     if (r._reconnect) return connect();
     if (!e.detail.opened && !e.detail.clean) {
+      // no answer at all on the port (not forwarded, firewalled): Auto goes
+      // on with VNC through the web UI's own port (bug 165)
+      if (e.detail.timedOut && prefs.source === "auto") {
+        directFailed = true;
+        toast(`Порт ${ticket.port} прямого потока не отвечает (проброшен только HTTPS?): KVM через VNC`, "err");
+        return connect();
+      }
       // never opened: most likely the certificate of the port
       if (prefs.source === "auto" && directFailed) return connect();
-      setState("прямой поток не открылся", true, false, certHelp(ticket.port));
+      if (e.detail.timedOut) setState(`прямой поток: порт ${ticket.port} не отвечает (проброшен только HTTPS?), выберите VNC`, true, true);
+      else setState("прямой поток не открылся", true, false, certHelp(ticket.port));
       return;
     }
     setState(e.detail.clean ? "отключено" : "соединение потеряно", true, true);
