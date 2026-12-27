@@ -14,7 +14,7 @@
 
 /* ---- the platform's devices, from the ПНС device tree (hwmon-dt.c) */
 enum { DK_LM96163, DK_EMC2305, DK_PMBUS, DK_IR3806X, DK_JC42, DK_PCS };
-#define MAX_DEVS 48
+#define MAX_DEVS 96 /* the 4E8CB-MSWTX: ~50 */
 struct device
 {
     int kind, bus, addr; /* PCS: its bus, the address of its first sensor */
@@ -44,7 +44,7 @@ struct reading
     double duty;   /* a fan's drive %, NAN: not a fan */
     int64_t at;    /* ms, CLOCK_MONOTONIC, of the reading; 0: never */
 };
-#define MAX_READINGS 128
+#define MAX_READINGS 256 /* the 4E8CB-MSWTX: four CPU channels */
 
 /* ---- chips this daemon reads itself (hwmon-chips.c): the PMBus devices
  * (READ_VIN, VOUT, IOUT, POUT, TEMPERATURE_1) but a VRM's temperature

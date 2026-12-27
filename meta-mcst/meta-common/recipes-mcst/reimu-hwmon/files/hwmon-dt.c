@@ -204,6 +204,24 @@ static void device(struct catalog *c, const struct dt *t, int node, int bus)
     d->fan_base = p ? atoi(p + 5) : 0;
 }
 
+/* boards whose device tree has no /bmc node: which of its buses is which
+ * BMC bus, found on the board by the chips' ID registers */
+static const struct
+{
+    const char *compatible, *path;
+    int bus;
+} builtin_map[] = {
+    /* 4E8SV-MSWTX TVGI.469555.448 (2026-12-27): the host reaches the CPU
+     * channels through its LTC4306 mux, the BMC has a bus for each (the mux's
+     * channels in order; bus 13 = CPU 3 by its temperatures) */
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@0/i2c-mux@4e/i2c@0", 4 },
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@0/i2c-mux@4e/i2c@1", 6 },
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@0/i2c-mux@4e/i2c@2", 8 },
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@0/i2c-mux@4e/i2c@3", 13 },
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@1", 2 },
+    { "mcst,4e8sv-mswtx_448", "/l_i2c@0/i2c@3", 3 },
+};
+
 int catalog_load(struct catalog *c, const char *dtb, int pcs_bus)
 {
     struct dt t;
@@ -220,6 +238,13 @@ int catalog_load(struct catalog *c, const char *dtb, int pcs_bus)
         if (*end || n < 1 || target < 0) continue;
         for (int k = 0; k < t.nnodes; k++)
             if (t.nodes[k].parent == target) device(c, &t, k, (int)n - 1);
+    }
+    const char *compat = bmc < 0 ? dt_str(&t, 0, "compatible") : NULL;
+    for (size_t i = 0; compat && i < sizeof(builtin_map) / sizeof(builtin_map[0]); i++)
+    {
+        int target = strcmp(compat, builtin_map[i].compatible) ? -1 : dt_find(&t, builtin_map[i].path);
+        for (int k = 0; target >= 0 && k < t.nnodes; k++)
+            if (t.nodes[k].parent == target) device(c, &t, k, builtin_map[i].bus);
     }
     for (int k = 0; k < t.nnodes && c->n < MAX_DEVS; k++)
     {

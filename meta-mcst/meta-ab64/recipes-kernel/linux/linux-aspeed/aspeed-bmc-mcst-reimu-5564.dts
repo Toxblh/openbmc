@@ -219,10 +219,13 @@
  * stays busy */
 &i2c2 { status = "okay"; multi-master; };
 &i2c3 { status = "okay"; multi-master; };
-&i2c4 { status = "okay"; };
+/* i2c4, i2c8, i2c13: the 4E8CB-MSWTX's CPU channels (with i2c6: one per CPU,
+ * its fan's LM96163, VRM, DIMM sensors), which the host also reaches through
+ * its LTC4306 mux: shared as well (unused on the 1E8CB-uATX) */
+&i2c4 { status = "okay"; multi-master; };
 &i2c5 { status = "okay"; multi-master; };
 &i2c6 { status = "okay"; multi-master; };
 &i2c7 { status = "okay"; multi-master; };
-&i2c8 { status = "okay"; };
+&i2c8 { status = "okay"; multi-master; };
 &i2c9 { status = "okay"; };
-&i2c13 { status = "okay"; };
+&i2c13 { status = "okay"; multi-master; };

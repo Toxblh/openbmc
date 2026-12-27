@@ -624,16 +624,21 @@ def _(ctx):
     ctx.rootfs["/usr/bin/phosphor-fan-control"] = b"\x7fELF"
 
 
-@check("S37", 37, "DTS: multi-master on the buses the platform's masters share (i2c2, i2c3, i2c5, i2c6, i2c7: the host's i2c@2, /bmc i2c8 in the PNS device tree)")
+@check("S37", 37, "DTS: multi-master on the buses the platform's masters share (i2c2, i2c3, i2c5, i2c6, i2c7: the host's i2c@2, /bmc i2c8 in the PNS device tree; i2c4, i2c8, i2c13: the 4E8CB-MSWTX's CPU channels)")
 def s37(ctx):
     t = ctx.src(DTS)
-    r = {n: bool(re.search(r"^&%s\s*{[^}]*multi-master;" % n, t, re.M)) for n in ("i2c2", "i2c3", "i2c5", "i2c6", "i2c7")}
+    r = {n: bool(re.search(r"^&%s\s*{[^}]*multi-master;" % n, t, re.M)) for n in ("i2c2", "i2c3", "i2c4", "i2c5", "i2c6", "i2c7", "i2c8", "i2c13")}
     return all(r.values()), str(r)
 
 
 @mutant("S37", "i2c5 (the PCS of the CPUs) without multi-master")
 def _(ctx):
     sub(ctx, DTS, '&i2c5 { status = "okay"; multi-master; };', '&i2c5 { status = "okay"; };')
+
+
+@mutant("S37", "i2c13 (the 4E8CB-MSWTX's CPU 3 channel) without multi-master")
+def _(ctx):
+    sub(ctx, DTS, '&i2c13 { status = "okay"; multi-master; };', '&i2c13 { status = "okay"; };')
 
 
 @mutant("S37", "i2c7 (the host's i2c@2) without multi-master")

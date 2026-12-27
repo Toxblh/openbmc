@@ -72,6 +72,33 @@ static void t_catalog(void)
     CHECK(d && d->cpu == 0, "2.0: PCS of CPU 0 (numa-node-id, an MMIO reg)");
     CHECK(dev(&c, DK_LM96163, 6, 0x4c) && dev(&c, DK_LM96163, 2, 0x4c) && dev(&c, DK_EMC2305, 2, 0x2c), "2.0: the fan chips");
     CHECK(c.n == 13, "2.0: 13 devices (%d)", c.n);
+
+    /* the 4E8SV-MSWTX's (2.0_2026-06-03, from its ПНС flash): no /bmc node,
+     * the built-in map; the host's CPU channels behind its LTC4306 mux */
+    CHECK(catalog_load(&c, "tests/devtree-4e8sv-mswtx.dtb", 5) == 0, "4E8SV-MSWTX loads");
+    static const int cpu_bus[4] = { 4, 6, 8, 13 };
+    static const char *const fan[4] = { "X24", "X26", "X22", "X20" };
+    for (int cpu = 0; cpu < 4; cpu++)
+    {
+        int b = cpu_bus[cpu];
+        char want[64];
+        snprintf(want, sizeof(want), "CPU%d FAN Control (%s)", cpu, fan[cpu]);
+        d = dev(&c, DK_LM96163, b, 0x4c);
+        CHECK(d && !strcmp(d->label, want), "4E8SV: CPU %d's fan chip on BMC bus %d (%s)", cpu, b, d ? d->label : "-");
+        for (int a = 0x44; a <= 0x46; a++) CHECK(dev(&c, DK_IR3806X, b, a), "4E8SV: CPU %d's VRM %d-%04x", cpu, b, a);
+        for (int a = 0x18; a <= 0x1e; a += 2) CHECK(dev(&c, DK_JC42, b, a), "4E8SV: CPU %d's DIMM sensor %d-%04x", cpu, b, a);
+        d = dev(&c, DK_PCS, 5, 0x20 + 0x10 * cpu);
+        CHECK(d && d->cpu == cpu, "4E8SV: PCS of CPU %d", cpu);
+    }
+    d = dev(&c, DK_LM96163, 2, 0x4c);
+    CHECK(d && strstr(d->label, "IOHUB0"), "4E8SV: IOHUB0's fan chip on bus 2 (%s)", d ? d->label : "-");
+    CHECK(dev(&c, DK_EMC2305, 2, 0x2c) && dev(&c, DK_EMC2305, 2, 0x2e), "4E8SV: both EMC2305 on bus 2");
+    int stray = 0;
+    for (int i = 0; i < c.n; i++)
+        if (c.d[i].kind != DK_PCS && c.d[i].bus != 2 && c.d[i].bus != 3 && c.d[i].bus != 4 && c.d[i].bus != 6 && c.d[i].bus != 8 &&
+            c.d[i].bus != 13)
+            stray++;
+    CHECK(!stray && c.n > 40 && c.n < MAX_DEVS, "4E8SV: %d devices, all on the mapped buses (%d elsewhere)", c.n, stray);
 }
 
 /* ------------------------------------------------------------------ fake chips */
