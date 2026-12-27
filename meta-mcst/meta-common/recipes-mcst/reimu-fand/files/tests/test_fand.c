@@ -2079,6 +2079,34 @@ static void t_target(void)
     CHECK(f.z[Z_CPU].duty >= d0 - 1.01, "turned on: starts from the curve's duty, no drop (%.1f -> %.1f)", d0, f.z[Z_CPU].duty);
 }
 
+/* bug 159: the 4E8CB-MSWTX's BMC started while the platform runs, its device
+ * tree not read yet: no profile, CPU 1's fan chip read as the 1E8CB-uATX's
+ * tachometer (none wired: 0 rpm) and alarmed, every fan at full. The profile
+ * comes with the device tree (a Reload): the alarm about a tachometer the
+ * board doesn't have goes with it */
+static void t_profile_late(void)
+{
+    static const char conf[] = "CPU_FAN=\"4:0x4c 6:0x4c 8:0x4c 13:0x4c\"\nCPU_FAN_TACH=no\n"
+                               "PCS_ADDRS=\"0x20 0x22 0x26 0x30 0x32 0x36 0x40 0x42 0x46 0x50 0x52 0x56\"\n"
+                               "VRM_ADDRS=none\nLM96163_PWM_FREQ=23\nLM96163_PWM_CLOCK=slow\nLM96163_GUARD=pwm\n";
+    struct config c = cfg_test(), c2 = cfg_test();
+    char err[FAND_MAX_ERR][128];
+    CHECK(cfg_parse(&c2, conf, err, FAND_MAX_ERR) == 0, "the 4E8CB-MSWTX's profile parses");
+    struct fand f;
+    lm_cpu_board();
+    setreg(6, 0x4c, 0x46, 0xff), setreg(6, 0x4c, 0x47, 0xff); /* no fan pulses */
+    T = 1000000;
+    fand_init(&f, &c, T);
+    f.on_since_hint = T - 100000;
+    run(&f, 60, HOST_ON);
+    CHECK(f.tach_alarm && reg(6, 0x4c, 0x4c) == FULL(6), "no profile: 0 rpm on 6-004c, the alarm, full speed (%d)", reg(6, 0x4c, 0x4c));
+    fand_reconfig(&f, &c2);
+    run(&f, 60, HOST_ON);
+    CHECK(!fand_alarm(&f), "the profile reloaded: no tachometer, no tachometer alarm");
+    CHECK(reg(4, 0x4c, 0x4c) < FULL(4) && reg(6, 0x4c, 0x4c) < FULL(6), "and the fans down from full (%d %d)", reg(4, 0x4c, 0x4c),
+          reg(6, 0x4c, 0x4c));
+}
+
 int main(void)
 {
     snprintf(R, sizeof(R), "%s/fand-test-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", getpid());
@@ -2090,7 +2118,7 @@ int main(void)
         { "failsafe_inputs", t_failsafe_inputs }, { "outputs", t_outputs }, { "tach", t_tach }, { "manual", t_manual },
         { "reload", t_reload }, { "json", t_json }, { "fan_model", t_fan_model }, { "fan_range", t_fan_range },
         { "tach_mode", t_tach_mode }, { "floor_full", t_floor_full }, { "turbo", t_turbo }, { "gpu", t_gpu }, { "guard", t_guard },
-        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target }, { "multi_cpu", t_multi_cpu },
+        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target }, { "multi_cpu", t_multi_cpu }, { "profile_late", t_profile_late },
     };
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
     {

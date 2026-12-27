@@ -877,6 +877,17 @@ void fand_reconfig(struct fand *f, const struct config *c)
                 }
             }
     }
+    /* no tachometer left (a board profile with CPU_FAN_TACH=no, bug 159): an
+     * alarm, a check or a latch about one goes, as do its samples' windows */
+    int tachs = 0;
+    for (int z = 0; z < NZONES; z++)
+        for (int i = 0; i < f->z[z].nout; i++) tachs += f->z[z].out[i].has_tach;
+    if (!tachs && (f->tach_alarm || f->tach_verify || f->tach_latched))
+    {
+        fand_log(5, "no CPU fan tachometer in the new config: its alarm cleared");
+        f->tach_alarm = f->tach_latched = f->tach_verify = 0;
+        f->tach_low_since = f->tach_ok_since = 0;
+    }
     f->gen++;
 }
 

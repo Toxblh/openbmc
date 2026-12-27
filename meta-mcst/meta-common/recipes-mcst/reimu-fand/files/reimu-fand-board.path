@@ -1,0 +1,15 @@
+[Unit]
+Description=REIMU fan control: the board's profile when the platform's device tree comes
+# mcst-fruid reads the platform's device tree and FRU ID from the PNS flash
+# only while the platform is off: a BMC started with it running has none, and
+# reimu-fand starts with no profile (on the 4E8CB-MSWTX: a tachometer alarm,
+# every fan at full). Written later: reimu-fand reloaded, with the profile
+After=reimu-fand.service
+
+[Path]
+PathChanged=/var/volatile/motherboard_devtree.dtb
+PathChanged=/var/volatile/motherboard_info.xml
+Unit=reimu-fand-board.service
+
+[Install]
+WantedBy=multi-user.target

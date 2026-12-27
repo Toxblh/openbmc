@@ -10,7 +10,7 @@ inherit features_check
 
 REQUIRED_DISTRO_FEATURES = "systemd"
 DEPENDS = "systemd"
-SYSTEMD_SERVICE_${PN} = "reimu-fand.service"
+SYSTEMD_SERVICE_${PN} = "reimu-fand.service reimu-fand-board.path"
 
 SRC_URI = " \
             file://LICENSE \
@@ -22,6 +22,8 @@ SRC_URI = " \
             file://reimu-fand.service \
             file://reimu-fand.conf \
             file://reimu-fand-board \
+            file://reimu-fand-board.path \
+            file://reimu-fand-board.service \
             file://boards/4e8sv-mswtx_448.conf \
             file://xyz.openbmc_project.Reimu.Fans.conf \
           "
@@ -31,7 +33,7 @@ S = "${WORKDIR}"
 do_install() {
   install -d ${D}/usr/sbin ${D}${systemd_system_unitdir} ${D}${sysconfdir}/dbus-1/system.d
   install -m 755 reimu-fand ${D}/usr/sbin
-  install -m 644 reimu-fand.service ${D}${systemd_system_unitdir}
+  install -m 644 reimu-fand.service reimu-fand-board.path reimu-fand-board.service ${D}${systemd_system_unitdir}
   install -m 644 reimu-fand.conf ${D}${sysconfdir}
   install -m 644 xyz.openbmc_project.Reimu.Fans.conf ${D}${sysconfdir}/dbus-1/system.d
   install -d ${D}/usr/libexec ${D}/usr/share/reimu-fand/boards
