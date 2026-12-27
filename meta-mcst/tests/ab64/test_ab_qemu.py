@@ -70,6 +70,9 @@ starts from a fresh copy of ab.mtd. Tests (all by default):
               RAM firmware's boot (reimu-fru reads the device tree with the
               platform off) and after a reimu-pns-flash job (REGRESSIONS 152).
               PNS_SCRIPT=FILE: that reimu-pns-flash bind-mounted over the image's
+  backup      backup-stock.sh on a BMC whose U-Boot isn't the tested one (the
+              no-reset one stands in for a board's own): STOP, then with
+              REIMU_ACCEPT_UBOOT the dump, checked against the flash
   wdt2boot    U-Boot arms WDT2 before booting slot A (control 0x13, 30 s, as
               the 4E8CB-MSWTX's U-Boot does): the system stops it early and
               keeps running (REGRESSIONS 151). ab.mtd, else remote-install.mtd
@@ -975,6 +978,41 @@ def t_pnsaddr():
         b.stop()
 
 
+def t_backup():
+    import importlib.util
+    img = stock_flash("backup")
+    spec = importlib.util.spec_from_file_location("noreset", os.path.join(TOOLS, "uboot-noreset.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    flash = bytearray(open(img, "rb").read())
+    ub = m.patch(bytes(flash[:0xe0000]))
+    flash[:0xe0000] = ub
+    open(img, "wb").write(flash)
+    sha = hashlib.sha256(ub).hexdigest()
+    b = Bmc("backup", img).start()
+    tool = os.path.join(TOOLS, "backup-stock.sh")
+    try:
+        check(b.wait_ssh(500), "stock firmware up (another U-Boot)")
+        env = dict(os.environ, SSHPASS="0penBmc")
+        d1 = os.path.join(W, "backup-1")
+        shutil.rmtree(d1, ignore_errors=True)
+        r = subprocess.run([tool, "127.0.0.1:%d" % SSH, d1], env=env, capture_output=True, text=True, timeout=1200)
+        print("    " + (r.stdout + r.stderr).strip()[-300:].replace("\n", "\n    "))
+        check(r.returncode != 0 and "REIMU_ACCEPT_UBOOT='%s'" % sha in r.stderr, "U-Boot not the tested one: STOP, its sha256 named")
+        check(os.path.getsize(os.path.join(d1, "flash.bin")) == 0x4000000, "the dump kept all the same (64 MiB)")
+        d2 = os.path.join(W, "backup-2")
+        shutil.rmtree(d2, ignore_errors=True)
+        env["REIMU_ACCEPT_UBOOT"] = sha
+        r = subprocess.run([tool, "127.0.0.1:%d" % SSH, d2], env=env, capture_output=True, text=True, timeout=1200)
+        print("    " + (r.stdout + r.stderr).strip()[-300:].replace("\n", "\n    "))
+        check(r.returncode == 0 and "accepted by REIMU_ACCEPT_UBOOT" in r.stdout, "with REIMU_ACCEPT_UBOOT: OK to go on")
+        got = hashlib.sha256(open(os.path.join(d2, "u-boot.bin"), "rb").read()).hexdigest()
+        check(got == sha and open(os.path.join(d2, "flash.bin"), "rb").read(0x3000000) == bytes(flash[:0x3000000]),
+              "the dump is the flash (up to the rwfs), its U-Boot the board's")
+    finally:
+        b.stop()
+
+
 def t_wdt2boot():
     src = "ab.mtd" if os.path.exists(os.path.join(W, "ab.mtd")) else "remote-install.mtd"
     if not os.path.exists(os.path.join(W, src)):
@@ -1509,7 +1547,7 @@ def t_solcut():
 TESTS = [("boot", t_boot), ("memory", t_memory), ("regress", t_regress), ("update", t_update), ("ota", t_ota), ("settings", t_settings),
          ("badkernel", t_badkernel), ("badrofs", t_badrofs), ("hang", t_hang), ("ubdelay", t_ubdelay), ("fallback", t_fallback),
          ("fallcut", t_fallcut), ("flashfail", t_flashfail), ("solcut", t_solcut), ("restorecut", t_restorecut),
-         ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install), ("pnsaddr", t_pnsaddr), ("wdt2boot", t_wdt2boot)]
+         ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install), ("pnsaddr", t_pnsaddr), ("wdt2boot", t_wdt2boot), ("backup", t_backup)]
 
 if __name__ == "__main__":
     for name, fn in TESTS:

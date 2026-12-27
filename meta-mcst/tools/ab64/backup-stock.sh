@@ -6,7 +6,7 @@
 #
 # BMC: [user@]host[:port]. SSHPASS set: password login through SSH_ASKPASS.
 # Stops if the BMC isn't stock 1.0.2 (or the version in REIMU_ACCEPT_VERSION)
-# or its U-Boot isn't the tested one.
+# or its U-Boot isn't the tested one (or the one in REIMU_ACCEPT_UBOOT).
 set -eu
 UBOOT_SHA=1ef70f586108d7e486d11993938001c2dd1529652c2108f3a99edbf0534e2eb0
 bmc=${1:?BMC}; dir=${2:-./backup-$(date +%Y%m%d-%H%M%S)}
@@ -33,8 +33,13 @@ r 'grep -q "\"u-boot\"" /proc/mtd && grep -q "\"rofs\"" /proc/mtd' || stop "not 
 r 'fw_printenv ethaddr eth1addr'
 
 mkdir -p "$dir"
+# the firmware's 64 MiB: the whole chip of the 1E8CB-uATX, the first half of
+# the 4E8CB-MSWTX's 128 MiB one (the rest unused: erased)
+size=$(r 'cat /sys/class/mtd/mtd0/size')
+[ "$size" -ge 67108864 ] 2>/dev/null || stop "the flash is $size bytes, not 64 MiB or more"
+[ "$size" = 67108864 ] || echo "flash chip: $((size / 1048576)) MiB, the firmware's first 64 MiB read"
 echo "reading the flash (64 MiB, a few minutes)..."
-r 'sync; cat /dev/mtd0' > "$dir/flash.bin"
+r 'sync; dd if=/dev/mtd0 bs=65536 count=1024 2>/dev/null' > "$dir/flash.bin"
 [ "$(wc -c < "$dir/flash.bin" | tr -d ' ')" = 67108864 ] || stop "flash.bin isn't 64 MiB"
 # everything up to the rwfs must match; the rwfs is mounted and may change
 here=$(dd if="$dir/flash.bin" bs=65536 count=768 2>/dev/null | sha | cut -d' ' -f1)
@@ -51,5 +56,13 @@ part rwfs.bin       0x3000000 0x1000000
 echo "dump: $dir"
 
 got=$(sha "$dir/u-boot.bin" | cut -d' ' -f1)
-[ "$got" = "$UBOOT_SHA" ] || stop "U-Boot differs from the tested one ($got): do NOT install, the dump is kept"
-echo "U-Boot: the tested one. OK to go on."
+# REIMU_ACCEPT_UBOOT=SHA256: a board's own U-Boot, looked at (the 4E8CB-MSWTX's
+# 1d94676f...: the same 2016.07 with board_init leaving the PNS flash to the
+# host, RST_BTN# high), its environment and boot the stock one's
+if [ "$got" = "$UBOOT_SHA" ]; then
+    echo "U-Boot: the tested one. OK to go on."
+elif [ -n "${REIMU_ACCEPT_UBOOT:-}" ] && [ "$got" = "$REIMU_ACCEPT_UBOOT" ]; then
+    echo "U-Boot: this board's own ($got), accepted by REIMU_ACCEPT_UBOOT. OK to go on."
+else
+    stop "U-Boot differs from the tested one ($got): do NOT install, the dump is kept (REIMU_ACCEPT_UBOOT='$got', after a look at it)"
+fi
