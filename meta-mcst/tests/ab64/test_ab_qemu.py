@@ -1069,10 +1069,19 @@ def t_remote(install=False):
         print("    " + (r.stdout + r.stderr).strip()[-700:].replace("\n", "\n    "))
         return r
 
+    def dhcp_carried(where):
+        # the 4E8CB-MSWTX's stock writes DHCP=yes (here with a static address
+        # too), which phosphor-networkd reads as none (REGRESSIONS 33): the web
+        # UI would show it static, a save there would drop DHCP (REGRESSIONS 158)
+        f = run("grep ^DHCP= /etc/systemd/network/00-bmc-eth0.network").stdout.strip()
+        d = run("busctl get-property xyz.openbmc_project.Network /xyz/openbmc_project/network/eth0 "
+                "xyz.openbmc_project.Network.EthernetInterface DHCPEnabled").stdout.strip()
+        check(f == "DHCP=true" and d.endswith(("v4\"", "both\"")), "%s: DHCP=yes carried as DHCP=true (%s, networkd %s)" % (where, f, d))
+
     b = Bmc("remote-install" if install else "remote", img).start()
     try:
         check(b.wait_ssh(500), "stock firmware up")
-        b.ssh("""printf '[Match]\\nName=eth0\\n[Network]\\nDHCP=false\\nLinkLocalAddressing=fallback\\nAddress=%s/24\\nGateway=10.0.2.2\\n' > /etc/systemd/network/00-bmc-eth0.network
+        b.ssh("""printf '[Match]\\nName=eth0\\n[Network]\\nDHCP=yes\\nLinkLocalAddressing=fallback\\nAddress=%s/24\\nGateway=10.0.2.2\\n' > /etc/systemd/network/00-bmc-eth0.network
                  cp /etc/os-release /tmp/o; rm -f /etc/os-release; sed 's/^VERSION_ID=.*/VERSION_ID=%s/' /tmp/o > /etc/os-release
                  echo 'root:%s' | chpasswd; sync""" % (ip, ver, pw))
         b.stop()
@@ -1091,6 +1100,7 @@ def t_remote(install=False):
             check(run("cat /run/initramfs/reimu-ab").stdout.strip() == "kernel=a rofs=a state=ok", "slot A from the flash")
             check(run("stat -c %a / /etc /usr /var /var/lib /home").stdout.split() == ["755"] * 6, "the settings' parent directories open to every service")
             check(run("true", "0penBmc").returncode != 0, "the default password refused")
+            dhcp_carried("installed")
             check(run("systemctl show -p LoadState --value reimu-return").stdout.strip() == "not-found", "no timed reboot in the installed system")
             return
         r = start()
@@ -1104,6 +1114,7 @@ def t_remote(install=False):
         check(r.returncode == 0, "test mode with the version named")
         check(up("6.18", 60), "the RAM firmware at the same address, the same password")
         check(run("true", "0penBmc").returncode != 0, "the default password refused")
+        dhcp_carried("RAM")
         w = run("devmem 0x1e78502c 32").stdout.strip()
         check(w and not int(w, 16) & 1, "WDT2 stopped before the kexec (ctrl %s)" % w)
         check(run("systemctl show -p LoadState -p ActiveState --value reimu-return").stdout.split() == ["loaded", "inactive"], "the way back switched off once logged in")

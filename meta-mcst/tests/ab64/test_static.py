@@ -609,6 +609,52 @@ def _(ctx):
     sub(ctx, NETW[0], "DHCP=true", "DHCP=yes")
 
 
+FROMSTOCK = "meta-mcst/tools/ab64/reimu-ab-from-stock"
+
+
+@check("S158", 158, "reimu-ab-from-stock: a stock DHCP=yes carried as DHCP=true, into the RAM firmware and the install's settings (the 4E8CB-MSWTX)")
+def s158(ctx):
+    t = ctx.src(FROMSTOCK)
+    n = len(re.findall(r"sed -i ['\"]s/\^DHCP=yes\[\[:space:\]\]\*\\\$/DHCP=true/['\"]", t))
+    return n == 2, "%d of the 2 copies (seed, settings) rewrite it" % n
+
+
+@mutant("S158", "the RAM firmware's seed carries DHCP=yes")
+def _(ctx):
+    sub(ctx, FROMSTOCK, "   for f in \\$s/etc/systemd/network/*.network; do [ ! -f \\$f ] || sed -i 's/^DHCP=yes[[:space:]]*\\$/DHCP=true/' \\$f; done\n", "")
+
+
+@mutant("S158", "the install's settings carry DHCP=yes")
+def _(ctx):
+    sub(ctx, FROMSTOCK, '   for f in $d/etc/systemd/network/*.network; do [ ! -f $f ] || sed -i "s/^DHCP=yes[[:space:]]*\\$/DHCP=true/" $f; done\n', "")
+
+
+FANDBB = "meta-mcst/meta-common/recipes-mcst/reimu-fand/reimu-fand_0.1.bb"
+FANDPATH = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.path"
+FANDPSVC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.service"
+
+
+@check("S159", 159, "reimu-fand reloaded (its board profile picked) when the platform's device tree or FRU ID is written after it started: reimu-fand-board.path enabled")
+def s159(ctx):
+    bb, pth, svc = ctx.src(FANDBB), ctx.src(FANDPATH), ctx.src(FANDPSVC)
+    m = re.search(r'^SYSTEMD_SERVICE_\$\{PN\} = "([^"]*)"', bb, re.M)
+    enabled = bool(m) and "reimu-fand-board.path" in m.group(1).split()
+    watched = unit_get(pth, "PathChanged")
+    reload = "try-reload-or-restart reimu-fand.service" in " ".join(unit_get(svc, "ExecStart"))
+    ok = enabled and "/var/volatile/motherboard_devtree.dtb" in watched and reload and "file://reimu-fand-board.service" in bb
+    return ok, "enabled %s, watches %s, reloads %s" % (enabled, watched, reload)
+
+
+@mutant("S159", "the path unit not enabled")
+def _(ctx):
+    sub(ctx, FANDBB, '"reimu-fand.service reimu-fand-board.path"', '"reimu-fand.service"')
+
+
+@mutant("S159", "the device tree not watched")
+def _(ctx):
+    sub(ctx, FANDPATH, "PathChanged=/var/volatile/motherboard_devtree.dtb\n", "")
+
+
 @check("S36", 36, "phosphor-fan-control, -monitor and -presence-tach not in the image (reimu-fand owns the fans)")
 def s36(ctx):
     there = [p for p in ("/usr/bin/phosphor-fan-control", "/usr/bin/phosphor-fan-monitor", "/usr/bin/phosphor-fan-presence-tach",
@@ -944,6 +990,7 @@ FAND_MUTANTS = [
     ("35o", "fand.c", "    z->nout = c->ncpu_fan;\n", "    z->nout = 1;\n", "bug 153: only the first CPU fan driven (the 4E8CB-MSWTX has one per CPU)"),
     ("35p", "fand.c", "    if (!f->c.lm_guard_all) return n;\n", "", "bug 153: LM96163_GUARD=pwm ignored: the 4E8CB-MSWTX's own chip setup overwritten with the 1E8CB-uATX's"),
     ("35q", "fand.c", "                o->fan[0] = NAN;\n", "                o->fan[0] = 0;\n", "bug 157: a fan chip without a tachometer shown at 0 rpm"),
+    ("35s", "fand.c", "        f->tach_alarm = f->tach_latched = f->tach_verify = 0;\n        f->tach_low_since = f->tach_ok_since = 0;\n    }\n    f->gen++;\n", "    }\n    f->gen++;\n", "bug 159: a reload to a profile without a tachometer keeps the alarm about one"),
     ("35r", "fand.c", "        buf_jstr(b, f->c.zone_name[zi][0] ? f->c.zone_name[zi] : zone_name_default[zi]);\n", "        buf_jstr(b, zone_name_default[zi]);\n", "bug 157: the 1E8CB-uATX's zone names on every board"),
 ]
 

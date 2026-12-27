@@ -109,6 +109,8 @@ case $ret in ''|*[!0-9]*) echo "REIMU_RETURN_MIN: minutes" >&2; exit 2;; esac
 r "set -e; umask 077; s=/tmp/ab/seed; rm -rf \$s; u=\$s/etc/systemd/system
    mkdir -p \$u/sysinit.target.wants \$s/etc/systemd/network \$s/etc/reimu-seed
    for f in /etc/systemd/network/00-bmc-eth*.network; do [ ! -f \$f ] || cp \$f \$s/etc/systemd/network/; done
+   # DHCP=yes (the 4E8CB-MSWTX's stock) is none to phosphor-networkd: DHCP=true
+   for f in \$s/etc/systemd/network/*.network; do [ ! -f \$f ] || sed -i 's/^DHCP=yes[[:space:]]*\$/DHCP=true/' \$f; done
    sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow > \$s/etc/reimu-seed/root
    grep -q '^[\$]' \$s/etc/reimu-seed/root
    cat > \$u/reimu-seed.service <<'EOF'
@@ -214,6 +216,7 @@ put "$w/settings.tar" /tmp/settings.tar
 # would hide the rofs's from every service that isn't root (no network)
 r 'set -e; d=/tmp/settings; rm -rf $d; mkdir -m 700 $d; umask 022; tar -xf /tmp/settings.tar -C $d; mkdir -p $d/etc/systemd/network
    for f in /etc/systemd/network/00-bmc-eth*.network; do [ ! -f $f ] || cp -p $f $d/etc/systemd/network/; done
+   for f in $d/etc/systemd/network/*.network; do [ ! -f $f ] || sed -i "s/^DHCP=yes[[:space:]]*\$/DHCP=true/" $f; done
    cp -p /etc/shadow $d/etc/shadow; cd $d; umask 077; rm -f /tmp/settings.tar; tar -cf /tmp/settings.tar *'
 r 'cat /tmp/settings.tar' > "$w/settings.tar"
 r 'sha256sum /tmp/reimu-ab.tar /tmp/settings.tar' | sed 's/^/  BMC: /'
