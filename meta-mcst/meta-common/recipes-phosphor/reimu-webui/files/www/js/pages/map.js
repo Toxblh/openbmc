@@ -4,7 +4,14 @@
 import { api, h, fmtBytes } from "../api.js";
 import { createScene, ZOOMS } from "../lib/boardscene.js";
 
-const BOARDS = [{ re: /1E8SV-uATX|1E8CB-uATX|TVGI\.469555\.445/i, load: () => import("../boards/1e8sv-uatx.js") }];
+const BOARDS = [
+  { re: /1E8SV-uATX|1E8CB-uATX|TVGI\.469555\.445/i, load: () => import("../boards/1e8sv-uatx.js") },
+  { re: /2E8SV-EATX|2E8CB-EATX|TVGI\.469555\.446/i, load: () => import("../boards/2e8sv-eatx.js") },
+  { re: /4E8SV-MSWTX|4E8CB-MSWTX|TVGI\.469555\.448/i, load: () => import("../boards/4e8sv-mswtx.js") },
+  { re: /1E16S-uATX|1E16C-uATX|1Э16С-uATX|TVGI\.469555\.466/i, load: () => import("../boards/1e16s-uatx.js") },
+  // the engineering 1Э12С-uATX: only by its number, the serial 1Э12С-uATX boards are other ones
+  { re: /PERM\.469555\.001|ПЕРМ\.469555\.001/i, load: () => import("../boards/1e12s-uatx-perm.js") },
+];
 const P = "/xyz/openbmc_project/reimu";
 const VIEW_KEY = "reimu-map-view";
 const PHONE = 768;
@@ -159,6 +166,10 @@ function pcieSlots(on, inv) {
   const out = {};
   for (const [sid, s] of Object.entries(board.pcie.slots)) {
     const base = { slot: s.width, state: "unknown", note: !on ? NO_AGENT : !topo ? AGENT_OLD : s.inferred ? "Порт этого разъёма определён косвенно: на этих портах нет ничего встроенного." : "" };
+    if (!s.roots.length) {
+      out[sid] = { ...base, note: "Какие корневые порты PCIe выведены в этот слот, для этой платы пока не известно." };
+      continue;
+    }
     if (!on || !topo) {
       out[sid] = base;
       continue;
@@ -254,11 +265,10 @@ function buildModel(sensors, fans, host, eth, uid) {
   const ipv4 = (addrs) => ((addrs || []).find((a) => /^\d+\.\d+\.\d+\.\d+/.test(a)) || "").split("/")[0] || null;
   const link = eth && eth.LinkStatus;
   const ethIp = eth && (eth.IPv4Addresses || []).map((a) => a.Address).filter(Boolean)[0];
-  const net = {
-    X4: { name: "BMC", known: !!link, link: link === "LinkUp", speed: (eth && eth.SpeedMbps) || null, ip: ethIp || null, mac: eth && eth.MACAddress ? eth.MACAddress.toUpperCase() : null, sub: "сеть BMC + USB 2.0 ×2" },
-    X15: { name: "GE1", known: false, link: false, sub: "сеть хоста GE1" },
-    X14: { name: "GE0", known: false, link: false, sub: "сеть хоста GE0" },
-  };
+  // the BMC's port from Redfish, the host's from the agent
+  const net = Object.fromEntries(Object.entries(board.net).map(([c, n]) => [c, n.bmc
+    ? { name: n.name, sub: n.sub, known: !!link, link: link === "LinkUp", speed: (eth && eth.SpeedMbps) || null, ip: ethIp || null, mac: eth && eth.MACAddress ? eth.MACAddress.toUpperCase() : null }
+    : { name: n.name, sub: n.sub, known: false, link: false }]));
   for (const n of inv.nics || []) {
     const c = board.nics[n.pci] || board.nics[n.name];
     if (c && net[c]) Object.assign(net[c], { known: true, link: !!n.carrier, speed: n.speed || null, ip: ipv4(n.addrs), mac: n.mac ? n.mac.toUpperCase() : null, iface: n.name });
@@ -267,7 +277,10 @@ function buildModel(sensors, fans, host, eth, uid) {
   // USB: which port of a connector, by its number
   const usb = inv.usb;
   const usbOn = (conn, port) => (usb || []).find((u) => !u.hub && usbPort(u) === port && usbConnector(u) === conn) || null;
-  const usbModel = { known: !!usb, X4: board.usb.order.X4.map((p) => usbOn("X4", p)), X19: (usb || []).filter((u) => !u.hub && usbConnector(u) === "X19") };
+  // a stack on the rear panel: by port, lower first; a header: what hangs from it
+  const usbModel = { known: !!usb };
+  for (const [c, ps] of Object.entries(board.usb.order)) usbModel[c] = ps.map((p) => usbOn(c, p));
+  for (const c of board.usb.headers || []) usbModel[c] = (usb || []).filter((u) => !u.hub && usbConnector(u) === c);
 
   const part = id.part ? id.part.replace(/^TVGI/, "ТВГИ") : null;
   return {
@@ -284,7 +297,7 @@ function shapeOf(m) {
   return JSON.stringify([
     !!m.bmcLoad, m.sensors.map((s) => s.id), pick(m.fans, (f) => [f.conn]), pick(m.pcie, (d) => [d.state, d.width, d.dev]),
     pick(m.sata, (d) => [d.state, d.dev]), pick(m.m2, (d) => [d.state, d.dev, d.size]),
-    pick(m.net, (d) => [d.known, d.link, d.speed]), m.usb.X4.map((u) => !!u), m.uid.on, pick(m.mem.slots, (d) => [d.state, d.size]),
+    pick(m.net, (d) => [d.known, d.link, d.speed]), Object.keys(board.usb.order).map((c) => m.usb[c].map((u) => !!u)), m.uid.on, pick(m.mem.slots, (d) => [d.state, d.size]),
   ]);
 }
 
@@ -305,7 +318,7 @@ async function refresh() {
     const pinned = scene && scene.pinned();
     const zoom = scene && scene.zoomState();
     if (scene) scene.destroy();
-    scene = createScene(stage, { size: board.size, view, info, maxHeight: stageHeight });
+    scene = createScene(stage, { size: board.size, outline: board.outline, view, info, maxHeight: stageHeight });
     if (zoom) scene.setZoomState(zoom);
     board.draw(scene, model);
     scene.finish();
@@ -337,7 +350,7 @@ function info(pid) {
   if (m.mem.slots[pid]) {
     const d = m.mem.slots[pid];
     const g = m.mem.modules && m.mem.same ? m.mem.modules[0] : null;
-    return { title: pid, sub: "разъём памяти", rows: [["Канал", `MC${d.ch}`], ["Состояние", ST[d.state]], d.state === "busy" ? ["Модуль", `${d.size} ГБ ${m.mem.kind}`.trim()] : null,
+    return { title: pid, sub: "разъём памяти", rows: [["Канал", typeof d.ch === "number" ? `MC${d.ch}` : d.ch], ["Состояние", ST[d.state]], d.state === "busy" ? ["Модуль", `${d.size} ГБ ${m.mem.kind}`.trim()] : null,
       g && g.part ? ["Партномер", g.part] : null, g && moduleSpeed(g) ? ["Частота", moduleSpeed(g)] : null, m.mem.total ? ["Всего памяти", `${m.mem.total} ГБ`] : null],
       note: d.state === "unknown" ? memNote(m) : "" };
   }
@@ -360,23 +373,25 @@ function info(pid) {
   if (m.net[pid]) {
     const d = m.net[pid];
     const rows = [["Линк", !d.known ? "неизвестно" : d.link ? "есть" : "нет"], d.speed ? ["Скорость", `${d.speed} Мбит/с`] : null, d.iface ? ["Интерфейс", d.iface] : null, d.ip ? ["IP", d.ip] : null, d.mac ? ["MAC", d.mac] : null];
-    // (the rows as the ports stand: the upper one first; usb.X4 is lower, upper)
-    if (pid === "X4") [1, 0].forEach((i) => rows.push([`USB ${i ? "верхний" : "нижний"}`, !m.usb.known ? "неизвестно" : m.usb.X4[i] ? m.usb.X4[i].product || m.usb.X4[i].id : "пусто"]));
-    return { title: pid, sub: d.sub, rows, note: pid === "X4" ? (m.usb.known ? "" : m.on ? AGENT_OLD : NO_AGENT) : d.known ? "" : NO_AGENT };
+    // (the rows as the ports stand: the upper one first; a stack's list is lower, upper)
+    const st = board.usb.order[pid] ? m.usb[pid] : null;
+    if (st) [1, 0].forEach((i) => rows.push([`USB ${i ? "верхний" : "нижний"}`, !m.usb.known ? "неизвестно" : st[i] ? st[i].product || st[i].id : "пусто"]));
+    return { title: pid, sub: d.sub, rows, note: st && board.net[pid].bmc ? (m.usb.known ? "" : m.on ? AGENT_OLD : NO_AGENT) : d.known ? "" : NO_AGENT };
   }
   if (m.fans[pid]) {
     const d = m.fans[pid];
     return { title: pid, sub: "разъём вентилятора", rows: [["Контроллер", d.chan], ["Подключён", d.conn ? "да" : "нет"], d.rpm !== null ? ["Обороты", `${d.rpm} об/мин`] : null, d.pct !== null ? ["Мощность", `${Math.round(d.pct)} %`] : d.duty !== null && d.duty !== undefined ? ["Мощность", `${Math.round(d.duty)} %`] : null], note: d.note };
   }
   if (pid === "UID") return { title: "UID", sub: "светодиод на задней панели", rows: [["Состояние", !m.uid.known ? "нет данных" : m.uid.on ? "горит синим" : "не горит"]] };
-  if (pid === "X19") return { title: "X19", sub: "USB 2.0, передняя панель", rows: m.usb.known ? (m.usb.X19.length ? m.usb.X19.map((u) => ["USB", u.product || u.id]) : [["USB", "пусто"]]) : [["USB", "неизвестно"]] };
+  if ((board.usb.headers || []).includes(pid)) return { title: pid, sub: board.fixed[pid] ? board.fixed[pid][1] : "USB 2.0", rows: m.usb.known ? (m.usb[pid].length ? m.usb[pid].map((u) => ["USB", u.product || u.id]) : [["USB", "пусто"]]) : [["USB", "неизвестно"]] };
   if (pid === "SN") return { title: "Серийный номер", sub: "из FRU", rows: [["Значение", m.board.serial || "нет данных"], m.board.vendor ? ["Производитель", m.board.vendor] : null] };
   if (pid === "PN") return { title: "Партномер", sub: "из FRU", rows: [["Значение", m.board.part || "нет данных"]] };
-  if (pid === "BOARD") return { title: m.board.model, sub: "244 × 244 мм", rows: [["Процессор", "Эльбрус-8СВ"], m.board.serial ? ["Серийный номер", m.board.serial] : null] };
+  if (pid === "BOARD") return { title: m.board.model, sub: `${board.size[0]} × ${board.size[1]} мм`, rows: [[board.cpus > 1 ? "Процессоры" : "Процессор", board.cpus > 1 ? `${board.cpuName || "Эльбрус-8СВ"} × ${board.cpus}` : board.cpuName || "Эльбрус-8СВ"], m.board.serial ? ["Серийный номер", m.board.serial] : null] };
   const f = board.fixed[pid];
   if (f && pid === "BMC" && m.bmcLoad) return { title: f[0], sub: f[1], rows: [["Load Average", m.bmcLoad.map((x) => x.toFixed(2)).join(" / ")]], note: "За 1, 5 и 15 минут." };
   if (!f) return null;
-  const t = pid === "CPU" ? m.sensors.find((s) => s.id === "CPU") : pid === "KPI" ? m.sensors.find((s) => s.id === "KPI") : null;
+  // a chip with a sensor of its own: the sensor has its id
+  const t = m.sensors.find((s) => s.id === pid && !s.approx);
   return { title: f[0], sub: f[1], rows: t ? [["Температура", `${Math.round(t.temp)} °C`]] : [] };
 }
 

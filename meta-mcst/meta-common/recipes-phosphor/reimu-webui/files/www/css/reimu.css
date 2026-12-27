@@ -385,7 +385,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .bs-led.on { background: var(--ok); }
 .bs-pool { height: 8px; border-radius: 4px; background: var(--bg-2); overflow: hidden; margin: 2px 0 6px; }
 .bs-pool i { display: block; height: 100%; background: var(--ok); border-radius: 4px; }
-.bs-bars { display: flex; gap: 6px; }
+.bs-bars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .bs-bar { flex: 1; font-size: 10px; color: var(--muted); text-align: center; min-width: 0; }
 .bs-bar i { display: block; height: 8px; border-radius: 3px; background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border); margin-bottom: 3px; }
 .bs-bar.busy i { background: var(--muted); box-shadow: none; }

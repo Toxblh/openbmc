@@ -13,10 +13,10 @@ export const CAM_DIST = 1000;
 // the scale; wp, wi: how much of the places of the callouts of the perspective and the isometric view.
 // A move between two views goes through all of these at once.
 const VIEWS = {
-  top: { t: 0, th: 0, ph: 0, inv: 0, s: 1.3, wp: 0, wi: 0 },
-  persp: { t: 1, th: (-30 * Math.PI) / 180, ph: (55 * Math.PI) / 180, inv: 1 / CAM_DIST, s: 1.2, wp: 1, wi: 0 },
+  top: { t: 0, th: 0, ph: 0, inv: 0, s: 1.3, wp: 0, wi: 0, wt: 1 },
+  persp: { t: 1, th: (-30 * Math.PI) / 180, ph: (55 * Math.PI) / 180, inv: 1 / CAM_DIST, s: 1.2, wp: 1, wi: 0, wt: 0 },
   // a true isometric view: the three axes foreshortened alike by sqrt(2/3), the edges at 30 degrees
-  iso: { t: 1, th: -Math.PI / 4, ph: Math.atan(Math.SQRT2), inv: 0, s: 1.25, wp: 0, wi: 1 },
+  iso: { t: 1, th: -Math.PI / 4, ph: Math.atan(Math.SQRT2), inv: 0, s: 1.25, wp: 0, wi: 1, wt: 0 },
 };
 const FLAT = (-20 * Math.PI) / 180; // the order of the parts from above: nothing there hides anything
 const VX = -330;
@@ -54,8 +54,10 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 // their middles: a long slot is in front of what stands behind any part of it. Two parts matter only
 // if a line of sight can pass both: x + y of them overlap.
 function depthOrder(parts) {
-  const far = (a, b) => a.fp && b.fp && a.fp[0] + a.fp[1] < b.fp[2] + b.fp[3] && b.fp[0] + b.fp[1] < a.fp[2] + a.fp[3]
-    && (a.fp[0] >= b.fp[2] || a.fp[3] <= b.fp[1]);
+  // one over the other on the board (a module over a chip, a chip in a frame): the lower one first
+  const under = (a, b) => a.fp[0] < b.fp[2] && b.fp[0] < a.fp[2] && a.fp[1] < b.fp[3] && b.fp[1] < a.fp[3];
+  const far = (a, b) => a.fp && b.fp && (under(a, b) ? (a.zt || 0) < (b.zt || 0)
+    : a.fp[0] + a.fp[1] < b.fp[2] + b.fp[3] && b.fp[0] + b.fp[1] < a.fp[2] + a.fp[3] && (a.fp[0] >= b.fp[2] || a.fp[3] <= b.fp[1]));
   const left = [...parts].sort((a, b) => a.k - b.k);
   const out = [];
   while (left.length) {
@@ -65,8 +67,11 @@ function depthOrder(parts) {
   return out;
 }
 
-export function createScene(stage, { size = [244, 244], view = "persp", info = () => null, maxHeight = () => null } = {}) {
+export function createScene(stage, { size = [244, 244], outline: edge = null, view = "persp", info = () => null, maxHeight = () => null } = {}) {
   const [W, H] = size;
+  // a board larger than the 1Э8СВ-uATX takes the same room on the screen; its outline, when not a rectangle
+  const FITK = 244 / Math.max(W, H);
+  const EDGE = edge || [[0, 0], [W, 0], [W, H], [0, H]];
   const R = []; // what follows the camera
   const parts = [];
   const labels = [];
@@ -119,7 +124,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     return [c.s * (dx * c.ct - dy * c.st) * k + c.ox, c.s * (Y * c.cp - z * c.sp) * k + c.oy];
   };
   function mkCam(v) {
-    const c = { ...v, ct: Math.cos(v.th), st: Math.sin(v.th), cp: Math.cos(v.ph), sp: Math.sin(v.ph), ox: 0, oy: 0 };
+    const c = { ...v, s: v.s * FITK, ct: Math.cos(v.th), st: Math.sin(v.th), cp: Math.cos(v.ph), sp: Math.sin(v.ph), ox: 0, oy: 0 };
     // the board in the middle of the stage, up and down: the perspective moves its corners off the middle
     const ys = [[0, 0], [W, 0], [0, H], [W, H]].map((p) => P(c, p[0], p[1])[1]);
     c.oy = -(Math.min(...ys) + Math.max(...ys)) / 2;
@@ -277,15 +282,16 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
 
   // the part a thing is drawn in grows by its place on the board: the order in depth goes by that
   const partOf = new WeakMap();
-  const grow = (g, x0, y0, x1, y1) => {
+  const grow = (g, x0, y0, x1, y1, zt = 0) => {
     let n = g;
     while (n && !partOf.has(n)) n = n.parentNode;
     if (!n) return;
     const q = partOf.get(n);
     q.fp = q.fp ? [Math.min(q.fp[0], x0), Math.min(q.fp[1], y0), Math.max(q.fp[2], x1), Math.max(q.fp[3], y1)] : [x0, y0, x1, y1];
+    q.zt = Math.max(q.zt || 0, zt); // its top
   };
   function box(g, x, y, w, h, z0, hh, col, tf) {
-    grow(g, x, y, x + w, y + h);
+    grow(g, x, y, x + w, y + h, z0 + hh);
     const pl = $("polygon", { fill: shade(col, 0.78) }, g);
     const pf = $("polygon", { fill: shade(col, 0.6) }, g);
     const pt = $("polygon", { fill: tf || col, stroke: "rgba(255,255,255,.06)", "stroke-width": 0.35 }, g);
@@ -304,8 +310,18 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     });
     return pt;
   }
+  // a polygon raised: its sides, then its top over those of them that face away
+  function prism(g, poly, z0, hh, col, tf) {
+    const sides = poly.map((p, i) => [p, poly[(i + 1) % poly.length], $("polygon", { fill: shade(col, p[0] === poly[(i + 1) % poly.length][0] ? 0.78 : 0.6) }, g)]);
+    const pt = $("polygon", { fill: tf || col, stroke: "rgba(255,255,255,.06)", "stroke-width": 0.35 }, g);
+    R.push((c) => {
+      for (const [a, b, e] of sides) e.setAttribute("points", pts(P(c, a[0], a[1], z0), P(c, b[0], b[1], z0), P(c, b[0], b[1], z0 + hh), P(c, a[0], a[1], z0 + hh)));
+      pt.setAttribute("points", pts(...poly.map((p) => P(c, p[0], p[1], z0 + hh))));
+    });
+    return pt;
+  }
   function cyl(g, cx, cy, r, z0, h, col) {
-    grow(g, cx - r, cy - r, cx + r, cy + r);
+    grow(g, cx - r, cy - r, cx + r, cy + r, z0 + h);
     const side = $("polygon", { fill: shade(col, 0.7) }, g);
     const tp = $("polygon", { fill: col, stroke: "rgba(255,255,255,.08)", "stroke-width": 0.4 }, g);
     R.push((c) => {
@@ -404,11 +420,12 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
   const base = $("g", { class: "bs-part" }, SV);
   base.dataset.id = "BOARD";
   const shd = $("polygon", { fill: "#000", opacity: 0.65, filter: "url(#bs-blur)" }, base);
-  R.push((c) => shd.setAttribute("points", pts(...[[0, 0], [W, 0], [W, H], [0, H]].map((q) => {
+  R.push((c) => shd.setAttribute("points", pts(...EDGE.map((q) => {
     const p = P(c, q[0], q[1], -2.5);
     return [p[0], p[1] + 6];
   }))));
-  box(base, 0, 0, W, H, -2.5, 2.5, "#1f2023", "url(#bs-plate)");
+  if (edge) prism(base, edge, -2.5, 2.5, "#1f2023", "url(#bs-plate)");
+  else box(base, 0, 0, W, H, -2.5, 2.5, "#1f2023", "url(#bs-plate)");
   const plate = top(base, 0);
   const heat = $("g", {}, plate);
   const sceneG = $("g", {}, SV);
@@ -429,7 +446,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     const ln = $("polyline", { class: "bs-line" }, g);
     const dot = o.dot ? $("circle", { r: 1.3, class: `bs-dot ${o.dot}` }, g) : null;
     const tx = $("text", { class: `bs-lbl${o.dim ? " dim" : ""}`, "text-anchor": o.end ? "end" : "start", "dominant-baseline": "middle" }, g);
-    const l = { tx, full, short, route, end: !!o.end, dot: !!o.dot, dm: { persp: 0, iso: 0 } };
+    const l = { tx, full, short, route, end: !!o.end, dot: !!o.dot, dm: { persp: 0, iso: 0, top: 0 } };
     labels.push(l);
     const place = (X, Y) => {
       tx.setAttribute("x", X);
@@ -442,7 +459,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     };
     R.push((c) => {
       const a = P(c, anc[0], anc[1], anc[2] || 0);
-      const ps = route.map((p, i) => P(c, p[0], p[1] + (i === route.length - 1 ? l.dm.persp * c.wp + l.dm.iso * c.wi : 0)));
+      const ps = route.map((p, i) => P(c, p[0], p[1] + (i === route.length - 1 ? l.dm.persp * c.wp + l.dm.iso * c.wi + l.dm.top * c.wt : 0)));
       ln.setAttribute("points", pts(a, ...ps));
       const L = ps[ps.length - 1];
       const d = o.end ? -1 : 1;
@@ -454,7 +471,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     });
   }
   // how far a cloud stands off its place under this camera
-  const offNow = (pill, c) => [0, 1].map((i) => pill.off.persp[i] * c.wp + pill.off.iso[i] * c.wi);
+  const offNow = (pill, c) => [0, 1].map((i) => pill.off.persp[i] * c.wp + pill.off.iso[i] * c.wi + pill.off.top[i] * c.wt);
   // the line of a cloud moved off its place, none when it stands there
   const moved = (ln, p, x, y, off) => ln.setAttribute("points", Math.hypot(off[0], off[1]) > 0.5 ? pts(p, [x, y]) : "");
   // a temperature on the board: a marker (dashed: the place is approximate), a cloud, a halo
@@ -466,7 +483,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     const rc = $("rect", { rx: 3.5, class: "bs-pill" }, g);
     const tx = $("text", { "font-weight": 600, "text-anchor": "middle", "dominant-baseline": "middle" }, g);
     const pill = {
-      off: { persp: [0, 0], iso: [0, 0] },
+      off: { persp: [0, 0], iso: [0, 0], top: [0, 0] },
       rect(c) {
         const p = P(c, s.at[0], s.at[1], s.z || 0);
         const w = FS * 2.9;
@@ -514,8 +531,9 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     set(s);
     clouds[`S:${s.id}`] = set;
   }
-  // a value beside a part, in the same cloud: at [x, y, z]; side "r": starts there; dy in font sizes
-  function valueCloud(key, id, at, side, dy, text) {
+  // a value beside a part, in the same cloud: at [x, y, z]; side "r": starts there, "l": ends there; dy in font
+  // sizes; keep: [x, y, w, h] of the part, which no cloud covers from above
+  function valueCloud(key, id, at, side, dy, text, keep) {
     const g = $("g", { class: "bs-part" }, LB);
     g.dataset.id = id;
     const ln = $("polyline", { class: "bs-line" }, g);
@@ -523,12 +541,13 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
     const tx = $("text", { class: "bs-pilltx", "text-anchor": "middle", "dominant-baseline": "middle", "font-weight": 600 }, g);
     tx.textContent = text;
     const pill = {
-      off: { persp: [0, 0], iso: [0, 0] },
+      off: { persp: [0, 0], iso: [0, 0], top: [0, 0] },
+      keep,
       rect(c) {
         const p = P(c, at[0], at[1], at[2]);
         const fs = FS * 0.86;
         const w = tx.textContent.length * fs * 0.58 + fs * 1.1;
-        return { x: side === "r" ? p[0] + w / 2 : p[0], y: p[1] + (dy || 0) * FS, w, h: FS * 1.45 };
+        return { x: side === "r" ? p[0] + w / 2 : side === "l" ? p[0] - w / 2 : p[0], y: p[1] + (dy || 0) * FS, w, h: FS * 1.45 };
       },
     };
     pills.push(pill);
@@ -570,7 +589,7 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
   // edge, so it stays off the board. From above they stay on their routes.
   function spreadLabels(view) {
     const c = mkCam(VIEWS[view]);
-    const lim = sideHalf();
+    const lim = view === "top" ? topHalf() : sideHalf();
     for (const end of [true, false]) {
       const a = labels.filter((l) => l.end === end).map((l) => {
         const e = l.route[l.route.length - 1];
@@ -612,17 +631,27 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
       });
     }
   }
-  // In a view from the side a cloud of a value that falls on another or on a callout moves off it, as
-  // little as can be, with a line to its place. From above they stay where they are.
-  function spreadClouds(view) {
+  // A cloud of a value that falls on another or on a callout moves off it, as little as can be, with a
+  // line to its place: in a view from the side, and from above on a large board, its parts close together.
+  const topHalf = () => boxH / Math.min((stage.clientWidth || 600) / VW, boxH / heightOf(0)) / 2 - FS * 0.3;
+  // only: just the clouds on each other move, the rest stay where they are
+  function spreadClouds(view, only) {
     const c = mkCam(VIEWS[view]);
-    const lim = sideHalf();
+    const lim = view === "top" ? topHalf() : sideHalf();
     const fixed = labels.map((l) => {
       const e = l.route[l.route.length - 1];
       const p = P(c, e[0], e[1] + l.dm[view]);
       const w = Math.max(0, ...[...l.tx.children].map((t) => t.textContent.length)) * FS * 0.56;
       const from = p[0] + (l.end ? -1 : 1) * (l.dot ? 6.5 : 3);
       return { x: from + ((l.end ? -1 : 1) * w) / 2, y: p[1], w, h: l.tx.children.length * FS * 1.25 };
+    });
+    if (only) fixed.length = 0;
+    // from above, the parts the clouds name stay in sight
+    if (view === "top" && !only) pills.forEach((q) => {
+      if (!q.keep) return;
+      const [x, y, w, h] = q.keep;
+      const a = P(c, x, y, 3), b = P(c, x + w, y + h, 3);
+      fixed.push({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, w: Math.abs(b[0] - a[0]), h: Math.abs(b[1] - a[1]) });
     });
     const free = pills.map((q) => ({ q, ...q.rect(c) }));
     const pad = FS * 0.12;
@@ -645,11 +674,12 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
       let moved = false;
       free.forEach((a, i) => {
         free.slice(i + 1).forEach((b) => {
-          moved = apart(a, b, 0.5, 0.5) || moved;
+          if (apart(a, b, 0.5, 0.5)) moved = a.mv = b.mv = true;
         });
         fixed.forEach((b) => {
           moved = apart(a, b, 1, 0) || moved;
         });
+        if (only && !a.mv) return;
         a.x = Math.max(VX + a.w / 2, Math.min(VX + VW - a.w / 2, a.x));
         a.y = Math.max(-lim + a.h / 2, Math.min(lim - a.h / 2, a.y));
       });
@@ -702,6 +732,9 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
       spreadLabels(v);
       spreadClouds(v);
     }
+    // from above only callouts that fall on each other move: a large board has more of them at an edge
+    spreadLabels("top");
+    spreadClouds("top", FITK >= 1);
     render();
   }
   function setView(v) {
@@ -835,11 +868,13 @@ export function createScene(stage, { size = [244, 244], view = "persp", info = (
 
   const ro = new ResizeObserver(fit);
   return {
-    svg: SV, plate, part, label, tempCloud, valueCloud, box, cyl, fanGlyph, slot, card, top, left, front, only, txt,
+    svg: SV, fit: FITK, size: [W, H], plate, part, label, tempCloud, valueCloud, box, cyl, fanGlyph, slot, card, top, left, front, only, txt,
     // everything drawn: in order of depth, then to the screen
     finish() {
       flatOrder = [...parts].sort((a, b) => a.k - b.k);
       sideOrder = depthOrder(parts);
+      // what a part takes on the board, for a look from outside (the checks of a board's drawing)
+      for (const q of parts) if (q.fp) q.g.dataset.fp = [...q.fp, q.zt || 0].map((n) => n.toFixed(1)).join(" ");
       ro.observe(stage);
       addEventListener("resize", fit);
       fit();
