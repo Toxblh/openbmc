@@ -2593,5 +2593,71 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(hd.parse_config("INTERVAL=0")["INTERVAL"], 2)
 
 
+# ------------------------------------------------------------------ the BMC's host console
+class TestConsoleProbe(Base):
+    """the serial port that is the BMC's host console found by a marker, a login
+    there and console= in boot.conf: once"""
+
+    def setUp(self):
+        super().setUp()
+        for n, typ in (("ttyS0", "4"), ("ttyS1", "4"), ("ttyS2", "0"), ("ttyS10", "4")):
+            self.t.put("/sys/class/tty/%s/type" % n, typ)
+        self.t.put("/boot/boot.conf", "default=alt\nlabel=alt\n  image=/boot/vmlinux\n  cmdline=root=/dev/sda1 console=ttyS0,115200\n")
+        self.written, self.sent = {}, []
+        self.run.table["systemctl"] = (0, "")
+        self.cp = hd.ConsoleProbe(self.fs, self.run, hd.parse_config(""), writer=lambda p, d: self.written.__setitem__(p, d))
+
+    def link(self):
+        t = self
+
+        class L:
+            def send(self, m):
+                t.sent.append(m)
+        return L()
+
+    def test_markers_question_setup(self):
+        self.assertTrue(self.cp.start(self.link()))
+        ports = sorted(os.path.basename(p) for p in self.written)
+        self.assertEqual(ports, ["ttyS0", "ttyS1", "ttyS10"], "the UARTs there (type not 0)")
+        nonce = self.sent[-1]["nonce"]
+        self.assertEqual(self.sent[-1]["t"], "console_probe")
+        self.assertIn(("REIMU-PROBE %s ttyS1" % nonce).encode(), self.written[self.fs.p("/dev/ttyS1")])
+        self.assertIsNone(self.cp.answer({"t": "console_port", "nonce": "0" * 16, "port": "ttyS1"}), "another nonce: not ours")
+        self.assertEqual(self.cp.answer({"t": "console_port", "nonce": nonce, "port": "ttyS1"}), "ttyS1")
+        self.assertIn(["systemctl", "enable", "--now", "serial-getty@ttyS1.service"], self.run.calls)
+        bc = self.t.get("/boot/boot.conf")
+        self.assertIn("cmdline=root=/dev/sda1 console=ttyS0,115200 console=ttyS1,115200", bc)
+        self.assertEqual(len(self.fs.glob("/boot/boot.conf.reimu.*")), 1, "boot.conf kept first")
+        self.assertEqual(self.t.get(hd.CONSOLE_STATE), "ttyS1")
+        self.sent.clear()
+        self.assertFalse(hd.ConsoleProbe(self.fs, self.run, hd.parse_config(""), writer=lambda p, d: None).start(self.link()),
+                         "found once: not again")
+        self.assertEqual(self.sent, [])
+
+    def test_no_port_reached(self):
+        self.cp.start(self.link())
+        self.assertIsNone(self.cp.answer({"t": "console_port", "nonce": self.sent[-1]["nonce"], "port": None}))
+        self.assertFalse(any(c[0] == "systemctl" for c in self.run.calls))
+        self.assertIsNone(self.fs.read(hd.CONSOLE_STATE))
+        self.assertNotIn("console=ttyS1", self.t.get("/boot/boot.conf"))
+
+    def test_bad_port_name(self):
+        self.cp.start(self.link())
+        self.assertIsNone(self.cp.answer({"t": "console_port", "nonce": self.sent[-1]["nonce"], "port": "../sda"}))
+        self.assertFalse(any(c[0] == "systemctl" for c in self.run.calls))
+
+    def test_already_there(self):
+        self.t.put("/boot/boot.conf", "label=alt\n  cmdline=root=/dev/sda1 console=ttyS1,115200\n")
+        self.cp.start(self.link())
+        self.cp.answer({"t": "console_port", "nonce": self.sent[-1]["nonce"], "port": "ttyS1"})
+        self.assertEqual(self.t.get("/boot/boot.conf").count("console=ttyS1"), 1)
+        self.assertEqual(self.fs.glob("/boot/boot.conf.reimu.*"), [], "nothing changed: no copy")
+
+    def test_off(self):
+        cp = hd.ConsoleProbe(self.fs, self.run, hd.parse_config("CONSOLE_AUTO=no"), writer=lambda p, d: self.written.__setitem__(p, d))
+        self.assertFalse(cp.start(self.link()))
+        self.assertEqual(self.written, {})
+
+
 if __name__ == "__main__":
     unittest.main()

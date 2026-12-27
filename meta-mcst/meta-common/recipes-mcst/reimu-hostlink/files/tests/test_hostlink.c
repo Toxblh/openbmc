@@ -874,6 +874,37 @@ static void t_lost_back(void)
     drop(a);
 }
 
+/* which host serial port is this BMC's host console: the marker the agent wrote
+ * found in the console's raw log */
+static void t_console_probe(void)
+{
+    fresh(NULL);
+    write_key(KEY);
+    char log[300];
+    snprintf(log, sizeof(log), "%s/sol.log", D);
+    snprintf(H.c.console_log, sizeof(H.c.console_log), "%s", log);
+    FILE *f = fopen(log, "w");
+    fputs("Starting kernel...\r\n", f);
+    fputc(0, f); /* a NUL from the line: not the end of the text */
+    fputs("garbage REIMU-PROBE 0123456789abcdef ttyS9\r\nREIMU-PROBE 00112233aabbccdd ttyS1\r\n", f);
+    fclose(f);
+    struct hl_conn *a = agent("fe80::1%eth0");
+    send_line(a, "{\"v\":1,\"t\":\"console_probe\",\"nonce\":\"00112233aabbccdd\"}");
+    const char *l = last_of(a, "console_port");
+    CHECK(!strcmp(field(l, "nonce"), "00112233aabbccdd") && !strcmp(field(l, "port"), "ttyS1"), "the marker past a NUL: ttyS1 (%s)", l);
+    send_line(a, "{\"v\":1,\"t\":\"console_probe\",\"nonce\":\"ffffffffffffffff\"}");
+    l = last_of(a, "console_port");
+    CHECK(!strcmp(field(l, "port"), "null"), "a nonce not in the log: port null (%s)", l);
+    send_line(a, "{\"v\":1,\"t\":\"console_probe\",\"nonce\":\"../../x\"}");
+    l = last_of(a, "console_port");
+    CHECK(!strcmp(field(l, "port"), "null") && a->state == C_AUTHED, "a nonce not hex: null, the session goes on (%s)", l);
+    unlink(log);
+    send_line(a, "{\"v\":1,\"t\":\"console_probe\",\"nonce\":\"00112233aabbccdd\"}");
+    l = last_of(a, "console_port");
+    CHECK(!strcmp(field(l, "port"), "null"), "no log: null (%s)", l);
+    drop(a);
+}
+
 static void t_ping(void)
 {
     fresh(NULL);
@@ -1058,7 +1089,7 @@ int main(void)
         { "auth_timeout", t_auth_timeout }, { "pairing", t_pairing }, { "pairing_limits", t_pairing_limits },
         { "https_pin", t_https_pin }, { "agent_disk", t_agent_disk },
         { "inventory_metrics", t_inventory_metrics }, { "edac_events", t_edac_events },
-        { "gpu_temp_events", t_gpu_temp_events }, { "lost_back", t_lost_back }, { "ping", t_ping },
+        { "gpu_temp_events", t_gpu_temp_events }, { "lost_back", t_lost_back }, { "ping", t_ping }, { "console_probe", t_console_probe },
         { "replace", t_replace }, { "policy", t_policy }, { "turbo", t_turbo }, { "control", t_control },
         { "events_ring", t_events_ring }, { "kvm_hint", t_kvm_hint },
         { "ifaces", t_ifaces }, { "via", t_via }, { "usbnet", t_usbnet },

@@ -1939,7 +1939,7 @@ static void t_multi_cpu(void)
 {
     static const char conf[] = "CPU_FAN=\"4:0x4c 6:0x4c 8:0x4c 13:0x4c\"\nCPU_FAN_TACH=no\n"
                                "PCS_ADDRS=\"0x20 0x22 0x26 0x30 0x32 0x36 0x40 0x42 0x46 0x50 0x52 0x56\"\n"
-                               "VRM_ADDRS=none\nLM96163_PWM_FREQ=23\nLM96163_PWM_CLOCK=fast\nLM96163_GUARD=pwm\n";
+                               "VRM_ADDRS=none\nLM96163_PWM_FREQ=23\nLM96163_PWM_CLOCK=slow\nLM96163_GUARD=pwm\n";
     static const int bus[4] = { 4, 6, 8, 13 };
     struct config c = cfg_test();
     char err[FAND_MAX_ERR][128];
@@ -1947,7 +1947,7 @@ static void t_multi_cpu(void)
     CHECK(n == 0, "the 4E8CB-MSWTX's profile parses (%d errors: %s)", n, n ? err[0] : "");
     struct fand f;
     lm_cpu_board();
-    /* as the 4E8CB-MSWTX's platform leaves them: the fast clock, the ALERT pin */
+    /* as the 4E8CB-MSWTX's ПНС leaves them (the fast clock), the ALERT pin */
     for (int i = 0; i < 4; i++) setreg(bus[i], 0x4c, 0x4a, 0x20), setreg(bus[i], 0x4c, 0x03, 0x80), setreg(bus[i], 0x4c, 0x05, 0x55);
     T = 1000000;
     fand_init(&f, &c, T);
@@ -1960,9 +1960,9 @@ static void t_multi_cpu(void)
     CHECK(!fand_alarm(&f), "no tachometer alarm: none is wired (CPU_FAN_TACH=no)");
     int kept = 1;
     for (int i = 0; i < 4; i++)
-        kept &= reg(bus[i], 0x4c, 0x03) == 0x80 && reg(bus[i], 0x4c, 0x05) == 0x55 && !(reg(bus[i], 0x4c, 0x4a) & 0x08) &&
+        kept &= reg(bus[i], 0x4c, 0x03) == 0x80 && reg(bus[i], 0x4c, 0x05) == 0x55 && reg(bus[i], 0x4c, 0x4a) == 0x2b &&
                 reg(bus[i], 0x4c, 0x4d) == 23;
-    CHECK(kept && !f.corruptions, "LM96163_GUARD=pwm: the platform's config and limits kept, the fast clock, PWM_FREQ 23, no corruption event (%d)",
+    CHECK(kept && !f.corruptions, "LM96163_GUARD=pwm: the platform's config and limits kept, 0x4A as the host's OS sets it (0x2B), PWM_FREQ 23, no corruption event (%d)",
           f.corruptions);
     /* CPU 3 alone hot: the zone goes up, every CPU fan with it */
     for (int k = 0; k < 7; k++) pcs_temp(0x50 + k, 80);

@@ -153,6 +153,7 @@ DEFAULTS = {
     "ALLOW": set(OPS + LOCAL_OPS),
     "EDAC_AUTOLOAD": False,   # modprobe e2k_edac at start when EDAC is absent
     "SMART": True,            # smartctl (when installed) every SMART_SEC
+    "CONSOLE_AUTO": True,     # find the serial port that is the BMC's host console (SoL): a login there, console= in boot.conf
 }
 
 
@@ -2198,6 +2199,99 @@ def _mtime(path):
         return None
 
 
+CONSOLE_STATE = "/var/lib/reimu-hostd/console"
+
+
+def _serial_write(path, data):
+    """data to a serial port at 115200 8N1, raw, without waiting for anyone"""
+    import termios
+    fd = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        a = termios.tcgetattr(fd)
+        a[0] = a[1] = a[3] = 0                       # raw in, out, local
+        a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        a[4] = a[5] = termios.B115200
+        termios.tcsetattr(fd, termios.TCSANOW, a)
+        os.write(fd, data)
+        termios.tcdrain(fd)
+    finally:
+        os.close(fd)
+
+
+class ConsoleProbe:
+    """Which of this host's serial ports is the BMC's host console (its SoL,
+    the web page Консоль): the boot firmware (ПНС) prints there, the OS by
+    default doesn't (console=ttyS0 on the 1E8SV-uATX, the BMC's wire on ttyS1).
+    A marker with a nonce written to each port; the BMC says which one reached
+    it (console_probe -> console_port); then a login there (serial-getty) and
+    the kernel's messages (console=PORT,115200 on each cmdline of boot.conf,
+    after a reboot; the file kept as boot.conf.reimu.<time> first). Once: the
+    port is kept in CONSOLE_STATE. CONSOLE_AUTO=no: never."""
+
+    def __init__(self, fs, run, cfg, writer=_serial_write):
+        self.fs, self.run, self.cfg, self.writer = fs, run, cfg, writer
+        self.nonce = None
+
+    def done(self):
+        return bool(self.fs.read(CONSOLE_STATE))
+
+    def ports(self):
+        out = []
+        for d in self.fs.glob("/sys/class/tty/ttyS*"):
+            n = d.rsplit("/", 1)[1]
+            if re.match(r"^ttyS\d+$", n) and self.fs.read(d + "/type", "0") not in ("0", ""):
+                out.append(n)
+        return sorted(out, key=lambda x: int(x[4:]))
+
+    def start(self, link):
+        """the markers, then the question; False when there's nothing to do"""
+        if not self.cfg["CONSOLE_AUTO"] or self.done():
+            return False
+        ports = self.ports()
+        if not ports:
+            return False
+        self.nonce = binascii.hexlify(os.urandom(8)).decode()
+        for p in ports:
+            try:
+                self.writer(self.fs.p("/dev/" + p), ("\r\nREIMU-PROBE %s %s\r\n" % (self.nonce, p)).encode())
+            except OSError as e:
+                log("console probe: /dev/%s: %s" % (p, e))
+        link.send({"t": "console_probe", "nonce": self.nonce})
+        return True
+
+    def answer(self, m):
+        """the BMC's console_port: the port set up, kept; None if not ours or none"""
+        if not self.nonce or m.get("nonce") != self.nonce:
+            return None
+        self.nonce = None
+        port = m.get("port")
+        if not isinstance(port, str) or not re.match(r"^ttyS\d{1,2}$", port):
+            log("console probe: no port of this host reached the BMC's console")
+            return None
+        self.setup(port)
+        self.fs.write_atomic(CONSOLE_STATE, port + "\n")
+        return port
+
+    def setup(self, port):
+        r = self.run(["systemctl", "enable", "--now", "serial-getty@%s.service" % port])
+        log("console: %s is the BMC's host console: a login there%s" % (port, "" if not r or r[0] == 0 else " FAILED"))
+        param = "console=%s,115200" % port
+        for bc in ("/boot/boot.conf", "/boot.conf"):
+            text = self.fs.read(bc)
+            if text is None:
+                continue
+            lines = text.split("\n")
+            if not any(re.match(r"^\s*cmdline", l) for l in lines):
+                break
+            if not any(re.match(r"^\s*cmdline", l) and re.search(r"(^|\s)console=%s(,|\s|$)" % port, l) for l in lines):
+                self.fs.write_atomic("%s.reimu.%s" % (bc, time.strftime("%Y%m%d%H%M%S")), text + "\n")
+                lines = [l.rstrip() + " " + param if re.match(r"^\s*cmdline", l) else l for l in lines]
+                self.fs.write_atomic(bc, "\n".join(lines) + "\n")
+                log("console: %s: %s (after a reboot)" % (bc, param))
+            return
+        log("console: no boot.conf with a cmdline: add %s to the kernel command line yourself" % param)
+
+
 class Agent:
     def __init__(self, cfg, secret, fs, run, secret_path=None, conf_path=None):
         self.cfg, self.secret, self.fs, self.run = cfg, secret, fs, run
@@ -2219,6 +2313,7 @@ class Agent:
         self.revoked = False
         self.inv_hash = None
         self.inv_edac = None
+        self.console = ConsoleProbe(fs, run, cfg)
 
     def handshake(self, link, cand):
         """hello -> auth -> welcome; raises on failure"""
@@ -2329,6 +2424,10 @@ class Agent:
         # killed agent left on the card must be ours to hand back
         self.fan.tick(time.monotonic(), True)
         self.send_inventory(link, force=True)
+        try:
+            self.console.start(link)
+        except (OSError, ValueError) as e:
+            log("console probe: %s" % e)
         next_metrics = next_gpu = 0
         next_inv = time.monotonic() + INVENTORY_SEC
         while not self.stop:
@@ -2388,6 +2487,11 @@ class Agent:
             link.send(res)
         elif t == "inventory?":
             self.send_inventory(link, force=True)
+        elif t == "console_port":
+            try:
+                self.console.answer(m)
+            except (OSError, ValueError) as e:
+                log("console: %s" % e)
         # anything else: a newer BMC's, ignored
 
     def after_metrics(self, link, m):

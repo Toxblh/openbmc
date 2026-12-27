@@ -84,6 +84,7 @@ struct hl_config
     char disk_helper[128]; /* reimu-agent-disk: the installer's USB disk */
     int kvm_port;          /* reimu-kvm's UDP port on loopback for hl_kvm_hint, 0 = none */
     char usbnet_helper[128]; /* reimu-usbnet: the USB network with the host */
+    char console_log[128];   /* the host console's raw log (reimu-serial rawlog=): the agent's console probe */
 };
 void hl_config_defaults(struct hl_config *c);
 /* KEY=VALUE text over c: the number of errors (in err[], defaults kept) */

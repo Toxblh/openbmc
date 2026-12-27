@@ -192,6 +192,7 @@ void hl_config_defaults(struct hl_config *c)
     snprintf(c->disk_helper, sizeof(c->disk_helper), "/usr/libexec/reimu-agent-disk");
     c->kvm_port = 8443;
     snprintf(c->usbnet_helper, sizeof(c->usbnet_helper), "/usr/libexec/reimu-usbnet");
+    snprintf(c->console_log, sizeof(c->console_log), "/var/log/sol.log");
 }
 
 int hl_iface_list(const char *list, char out[][16], int max)
@@ -234,6 +235,7 @@ int hl_config_parse(struct hl_config *c, const char *text, char err[][128], int 
         { "DISK_HELPER", 'p', O(disk_helper), 0, 0 },
         { "KVM_PORT", 'i', O(kvm_port), 0, 65535 },
         { "USBNET_HELPER", 'p', O(usbnet_helper), 0, 0 },
+        { "CONSOLE_LOG", 'p', O(console_log), 0, 0 },
 #undef O
     };
     int nerr = 0;
@@ -567,6 +569,58 @@ static void do_auth(struct hl *h, struct hl_conn *c, const char *s, const struct
     h->gone_at = 0;
 }
 
+/* Which of the host's serial ports is this BMC's host console: the agent wrote
+ * "REIMU-PROBE <nonce> <port>" to each of its ports; the one that reached the
+ * console's raw log (reimu-serial rawlog=) is it. The log's last 256 KiB. */
+static void on_console_probe(struct hl *h, struct hl_conn *c, const char *s, const struct jtok *t)
+{
+    char nonce[33] = "", port[16] = "";
+    sfield(s, t, "nonce", nonce, sizeof(nonce));
+    size_t nl = strlen(nonce);
+    int ok = nl >= 8;
+    for (size_t i = 0; i < nl; i++) ok &= (nonce[i] >= '0' && nonce[i] <= '9') || (nonce[i] >= 'a' && nonce[i] <= 'f');
+    if (ok)
+    {
+        char want[64];
+        snprintf(want, sizeof(want), "REIMU-PROBE %s ", nonce);
+        int fd = open(h->c.console_log, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0)
+        {
+            static char data[256 * 1024 + 1];
+            off_t end = lseek(fd, 0, SEEK_END), from = end > 256 * 1024 ? end - 256 * 1024 : 0;
+            ssize_t n = pread(fd, data, sizeof(data) - 1, from);
+            close(fd);
+            if (n > 0)
+            {
+                data[n] = 0;
+                for (ssize_t i = 0; i < n; i++) if (!data[i]) data[i] = ' '; /* a NUL in the log isn't its end */
+                const char *m = strstr(data, want);
+                if (m)
+                {
+                    m += strlen(want);
+                    size_t l = 0;
+                    while (l < sizeof(port) - 1 && ((m[l] >= 'a' && m[l] <= 'z') || (m[l] >= 'A' && m[l] <= 'Z') || (m[l] >= '0' && m[l] <= '9'))) l++;
+                    memcpy(port, m, l);
+                    port[l] = 0;
+                }
+            }
+        }
+    }
+    struct buf b = { 0 };
+    buf_printf(&b, "{\"v\":%d,\"t\":\"console_port\",\"nonce\":", HL_PROTO);
+    buf_json_str(&b, nonce);
+    if (port[0])
+    {
+        buf_printf(&b, ",\"port\":");
+        buf_json_str(&b, port);
+    }
+    else buf_printf(&b, ",\"port\":null");
+    buf_printf(&b, "}");
+    send_raw(c, b.s ? b.s : "");
+    buf_free(&b);
+    if (port[0]) hl_event(h, 6, "agent", "the host's serial port %s is this BMC's host console", port);
+}
+
 static void welcome(struct hl *h, struct hl_conn *c, const char *cn, const char *nonce)
 {
     char msg[300], mac[65];
@@ -860,6 +914,7 @@ static void line(struct hl *h, struct hl_conn *c, const char *s, size_t n)
     else if (!strcmp(type, "metrics") && data > 0 && t[data].type == J_OBJ) on_metrics(h, s, t, data);
     else if (!strcmp(type, "event") && data > 0 && t[data].type == J_OBJ) on_host_event(h, s, t, data);
     else if (!strcmp(type, "result")) on_result(h, s, t);
+    else if (!strcmp(type, "console_probe")) on_console_probe(h, c, s, t);
     /* pong: only the time; anything else: a newer agent's, ignored */
     free(t);
 }
