@@ -101,6 +101,10 @@ MAGIC=12500000200000c0
 
 say() { printf '%s\n' "$*"; }
 log() { printf '%s: %s\n' "$me" "$*" >&2; logger -t $me -- "$*" 2>/dev/null; }
+# the journal only: what a job did besides its result (the chip's addressing
+# mode); on stderr it came after the result, which callers read as the last
+# line (the backup's path, the refusal: bug 166)
+jlog() { logger -t $me -- "$*" 2>/dev/null; }
 
 # ------------------------------------------------------------ JSON, state
 # a JSON string: no control characters, no double quotes (the guard edits
@@ -176,7 +180,7 @@ chip_reset() {
     grep -qx AST2500 /sys/devices/soc0/family 2>/dev/null || return 0
     spi1_cmds 0xe9 0x66 0x99 || return 1
     mkdir -p $RUN; : > $RUN/chip-3byte
-    log "PNS flash chip: 4-byte addressing off, reset (for the host's boot loader)"
+    jlog "PNS flash chip: 4-byte addressing off, reset (for the host's boot loader)"
 }
 
 # the BMC's spi-nor set a chip over 16 MiB up in 4-byte addressing when it
@@ -191,7 +195,7 @@ chip_4b() {
     rm -f $RUN/chip-3byte
     [ "$CHIPSIZE" -gt 16777216 ] || return 0
     spi1_cmds 0x06 0xb7 || return 1
-    log "PNS flash chip: 4-byte addressing on again (as the BMC's driver set it up)"
+    jlog "PNS flash chip: 4-byte addressing on again (as the BMC's driver set it up)"
 }
 
 # the switch: 1 = the flash is the BMC's, 0 = the host's; read back.
