@@ -1,6 +1,6 @@
 import { api, h, healthBadge } from "../api.js";
 import { powerAction } from "../app.js";
-import { platformSensors, rowOf } from "./sensors.js";
+import { fromPlatform, platformDbus, platformSensors, rowOf } from "./sensors.js";
 
 let root, timer;
 
@@ -25,11 +25,12 @@ async function refresh() {
   ]);
   if (!root) return;
   const temps = [];
+  const ours = platformDbus(plat);
   await Promise.all(
     chassis.map(async (c) => {
       if (!c.Thermal) return;
       const t = await api.get(c.Thermal["@odata.id"]).catch(() => null);
-      if (t && t.Temperatures) temps.push(...t.Temperatures);
+      if (t && t.Temperatures) temps.push(...t.Temperatures.filter((x) => !fromPlatform(ours, x.Name)));
     }),
   );
   if (plat && plat.sensors)

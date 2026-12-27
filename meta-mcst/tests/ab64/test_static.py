@@ -1053,6 +1053,8 @@ HWMON_MUTANTS = [
      "device tree 2.0's \"infineon,ir38064\" not taken"),
     ("M3", "hwmon-model.c", "        add(x, find(x, d->bus, d->addr + k, \"temp1\"), \"temp\", group, name, src, d->label, en);",
      "        add(x, find(x, d->bus, d->addr, \"temp1\"), \"temp\", group, name, src, d->label, en);", "every PCS sensor given the first one's reading"),
+    ("M4", "hwmon-model.c", "        if (s->oname[0])\n        {\n            buf_str(b, \",\\\"dbus\\\":\");", "        if (0)\n        {\n            buf_str(b, \",\\\"dbus\\\":\");",
+     "bug 160: the document without the D-Bus names (the web UI lists each sensor twice, Redfish's copy too)"),
 ]
 for _id, _f, _old, _new, _what in HWMON_MUTANTS:
     def _m(ctx, f=_f, old=_old, new=_new):

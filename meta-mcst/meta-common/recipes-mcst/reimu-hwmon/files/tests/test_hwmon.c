@@ -397,6 +397,18 @@ static void t_model(void)
                  "assert s[\"status\"]==\"ok\" and s[\"warn\"]==105 and s[\"group\"]==\"FAN Control (X38), (X39,X40)\", s; "
                  "assert all(x[\"status\"] in (\"ok\",\"warn\",\"crit\",\"na\") for x in d)' %s", file);
         CHECK(system(cmd) == 0, "%s: the web UI's document parses, as before", dts[k]);
+        /* bug 160: each sensor's D-Bus name, so the web UI drops Redfish's
+         * copy of it (the same reading listed twice) */
+        int named = 0, published = 0;
+        for (int i = 0; i < n; i++)
+            if (e[i].oname[0])
+            {
+                char want[160];
+                snprintf(want, sizeof(want), "\"dbus\":\"%s\"", e[i].oname);
+                published++;
+                named += strstr(b.s, want) != NULL;
+            }
+        CHECK(published && named == published, "%s: the document names each published sensor's D-Bus object (%d of %d)", dts[k], named, published);
         free(b.s);
         b = (struct buf){ 0 };
         model_metrics(e, n, &b);

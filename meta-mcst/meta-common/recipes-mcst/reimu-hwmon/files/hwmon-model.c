@@ -222,6 +222,13 @@ void model_json(const struct entry *e, int n, struct buf *b)
         buf_json(b, s->name, strlen(s->name));
         buf_str(b, ",\"src\":");
         buf_json(b, s->src, strlen(s->src));
+        /* the D-Bus object (Redfish's name, spaces for "_"): the web UI
+         * drops Redfish's copy of the same reading */
+        if (s->oname[0])
+        {
+            buf_str(b, ",\"dbus\":");
+            buf_json(b, s->oname, strlen(s->oname));
+        }
         if (isnan(s->value)) buf_str(b, ",\"value\":null");
         else buf_printf(b, ",\"value\":%.3f", s->value);
         if (!isnan(s->warn)) buf_printf(b, ",\"warn\":%.3f", s->warn);

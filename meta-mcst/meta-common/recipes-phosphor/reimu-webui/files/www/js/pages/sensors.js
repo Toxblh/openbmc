@@ -29,6 +29,14 @@ const STATUS = {
   na: { State: "нет сигнала" },
 };
 
+// Redfish lists reimu-hwmon's sensors too (it publishes them on D-Bus): the
+// names of those its document has, to show each reading once (bug 160).
+// Redfish's name is the D-Bus object's with spaces for "_".
+export function platformDbus(plat) {
+  return new Set(((plat && plat.sensors) || []).map((s) => s.dbus).filter(Boolean));
+}
+export const fromPlatform = (names, redfishName) => names.has(String(redfishName).replace(/ /g, "_"));
+
 // reimu-hwmon sensor -> row of the tables below
 export function rowOf(s) {
   return { group: s.group, name: s.name, src: s.src, value: s.value, warn: s.warn, crit: s.crit, duty: s.duty, status: STATUS[s.status] || {} };
@@ -61,6 +69,7 @@ async function refresh() {
   api.prefetch("/redfish/v1/Chassis/motherboard", "/redfish/v1/Chassis/motherboard/Thermal", "/redfish/v1/Chassis/motherboard/Power");
   const [chassis, plat, fans, host, overheat] = await Promise.all([api.collection("/redfish/v1/Chassis").catch(() => []), platformSensors(), fanState(), hostSensorRows(), overheatState()]);
   const data = { temp: [], fan: [], in: [], curr: [], power: [], platform: plat, fans, overheat };
+  const ours = platformDbus(plat);
   await Promise.all(
     chassis.map(async (c) => {
       const [t, p] = await Promise.all([
@@ -68,7 +77,7 @@ async function refresh() {
         c.Power ? api.get(c.Power["@odata.id"]).catch(() => null) : null,
       ]);
       const tag = (arr, list, key) =>
-        (arr || []).forEach((x) =>
+        (arr || []).filter((x) => !fromPlatform(ours, x.Name)).forEach((x) =>
           list.push({ group: `Redfish: ${c.Id}`, name: x.Name, value: x[key], warn: x.UpperThresholdNonCritical, crit: x.UpperThresholdCritical, status: x.Status, pct: x.ReadingUnits === "Percent" }),
         );
       if (t) {
