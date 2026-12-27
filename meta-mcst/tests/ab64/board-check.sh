@@ -35,8 +35,12 @@ t "USB gadget: vhub" 'ls /sys/class/udc/ | grep -q 1e6a0000.usb-vhub; ls /sys/cl
 t "I2C buses" 'ls /dev/i2c-* | wc -l | grep -qE "^ *1[0-9]$" && ls /dev/i2c-* | tr "\n" " "'
 t "UARTs ttyS0..ttyS4" 'for i in 0 1 2 3 4; do [ -e /dev/ttyS$i ] || exit 1; done'
 t "RTC" 'cat /sys/class/rtc/rtc0/name'
-t "hwmon: fans (pwm-tacho), ADC" 'for h in /sys/class/hwmon/hwmon*; do echo -n "$(cat $h/name) "; done; ls /sys/class/hwmon/*/fan1_input /sys/bus/iio/devices/iio:device0/in_voltage0_raw >/dev/null'
-t "MCST modules: l-pcs-i2c (CPU sensors) loaded" 'lsmod | grep -q l_pcs_i2c'
+# the tachometer inputs the board's device tree enables: fan1.. on the
+# REIMU-5564, fan8.. on the 4E8CB-MSWTX
+t "hwmon: fans (pwm-tacho), ADC" 'for h in /sys/class/hwmon/hwmon*; do echo -n "$(cat $h/name) "; done; ls /sys/class/hwmon/*/fan*_input /sys/bus/iio/devices/iio:device0/in_voltage0_raw >/dev/null'
+# the platform's chips are read through i2c-dev by reimu-fand and reimu-hwmon,
+# no kernel driver (the l_pcs_i2c module stays for overheatd's device tree)
+info "MCST modules: $(lsmod | grep -oE "^(l_pcs_i2c|mcst[a-z_]*)" | tr '\n' ' ')"
 info "sensors: $(for h in /sys/class/hwmon/hwmon*; do for f in $h/temp*_input; do [ -f $f ] && echo -n "$(cat $h/name):$(( $(cat $f) / 1000 ))C "; done; done)"
 info "fans: $(cat /sys/class/hwmon/hwmon*/fan*_input 2>/dev/null | tr '\n' ' ')"
 
@@ -161,11 +165,14 @@ host=$(busctl get-property xyz.openbmc_project.State.Host /xyz/openbmc_project/s
 t "[37] multi-master on the platform's I2C buses 2, 3, 4, 5, 6, 8, 13 (running device tree)" 'for a in c0 100 140 180 1c0 340 480; do d=$(ls -d /proc/device-tree/ahb/apb/bus@1e78a000/i2c@$a 2>/dev/null); [ -e "$d/multi-master" ] || { echo "no multi-master: i2c@$a"; exit 1; }; done'
 t "[33] eth0 DHCP as phosphor-networkd sees it (DHCP=true)" 'busctl get-property xyz.openbmc_project.Network /xyz/openbmc_project/network/eth0 xyz.openbmc_project.Network.EthernetInterface DHCPEnabled | grep -E "v4|both"'
 t "[36] no fan control besides reimu-fand" '! pidof phosphor-fan-control phosphor-fan-monitor && systemctl is-active reimu-fand'
-t "[21] no sensor on D-Bus with a negative value (-errno)" 'for s in $(busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetSubTree sias /xyz/openbmc_project/sensors 0 1 xyz.openbmc_project.Sensor.Value 2>/dev/null | grep -o "/xyz/openbmc_project/sensors/[^\"]*"); do svc=$(busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetObject sas $s 0 | grep -o "xyz.openbmc_project.Hwmon[^\"]*"); [ -n "$svc" ] || continue; v=$(busctl get-property $svc $s xyz.openbmc_project.Sensor.Value Value); case "$v" in "d -"*) echo "$s $v"; exit 1;; esac; done'
+t "[21] no sensor on D-Bus with a negative value (-errno)" 'for s in $(busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetSubTree sias /xyz/openbmc_project/sensors 0 1 xyz.openbmc_project.Sensor.Value 2>/dev/null | grep -o "/xyz/openbmc_project/sensors/[^\"]*"); do svc=$(busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetObject sas $s 0 | grep -oE "xyz.openbmc_project.(Reimu.)?Hwmon[^\"]*" | head -1); [ -n "$svc" ] || continue; v=$(busctl get-property $svc $s xyz.openbmc_project.Sensor.Value Value); case "$v" in "d -"*) echo "$s $v"; exit 1;; esac; done'
 if [ "$host" = "Running" ]; then
     t "[13] overheatd monitors the CPUs (host on: <cpus> lists a CPU index, not blind)" 'x=$(cat /var/volatile/systemstate.xml 2>/dev/null); echo "$x" | grep -q "<cpus>[0-9]" && ! echo "$x" | grep -q blind'
-    t "[35] reimu-fand: CPU fan chip in the accurate tach mode, no alarm" 'j=$(busctl get-property xyz.openbmc_project.Reimu.Fans /xyz/openbmc_project/reimu/fans xyz.openbmc_project.Reimu.Fans Json | tr -d "\\\\"); echo "$j" | grep -q "tach_mode_ok.:true" && ! echo "$j" | grep -q "alarm.:true"'
-    t "[11][12] phosphor-hwmon sensors of the platform on D-Bus" 'busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetSubTree sias /xyz/openbmc_project/sensors 0 1 xyz.openbmc_project.Sensor.Value | grep -o "xyz.openbmc_project.Hwmon-[^\"]*" | sort -u | wc -l | grep -qv "^ *0$"'
+    # a CPU fan chip with a tachometer in the accurate mode; one without
+    # (CPU_FAN_TACH=no, the 4E8CB-MSWTX) has no tach_mode. "alarm", not "tach_alarm"
+    t "[35] reimu-fand: CPU fan chip in the accurate tach mode (if it has a tachometer), no alarm" 'j=$(busctl get-property xyz.openbmc_project.Reimu.Fans /xyz/openbmc_project/reimu/fans xyz.openbmc_project.Reimu.Fans Json | tr -d "\\\\"); echo "$j" | grep -q "fans.:\[{.dev" && ! echo "$j" | grep -q "tach_mode_ok.:false" && ! echo "$j" | grep -qE "[{,].alarm.:true"'
+    t "[11] the CPUs' PCS read by reimu-fand" 'busctl get-property xyz.openbmc_project.Reimu.Fans /xyz/openbmc_project/reimu/fans xyz.openbmc_project.Reimu.Fans Json | tr -d "\\\\" | grep -q "id.:.pcs.,.name.:.[^,]*,.valid.:true"'
+    t "[11][12] the platform's sensors on D-Bus (reimu-hwmon)" 'n=$(busctl call xyz.openbmc_project.ObjectMapper /xyz/openbmc_project/object_mapper xyz.openbmc_project.ObjectMapper GetSubTree sias /xyz/openbmc_project/sensors 0 1 xyz.openbmc_project.Sensor.Value | grep -o "xyz.openbmc_project.Reimu.Hwmon" | wc -l); echo $n; [ $n -gt 0 ]'
 else
     info "[13][35][11] host $host: overheatd, fan and sensor checks need the host on"
 fi
