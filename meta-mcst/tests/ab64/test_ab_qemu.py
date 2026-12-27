@@ -965,13 +965,25 @@ def t_pnsaddr():
         check(j == "1" or os.environ.get("PNS_SCRIPT"), "reimu-fru read the device tree at boot (%s)" % j)
         f = fsr()
         check(f is not None and not f & 1, "after the boot's read: the chip in 3-byte addressing (flag status %s)" % f)
+        want = hashlib.sha256(open(pns, "rb").read()).hexdigest()
+
+        def same(what):
+            # bug 161: after the reset the chip is in 3-byte addressing, the
+            # driver bound before still sends 4-byte addresses: garbage read,
+            # a write at the wrong place
+            got = b.out("sha256sum /tmp/pns-copy.bin | cut -d' ' -f1").strip()
+            check(got == want, "%s: the copy is the chip (%s, the image %s)" % (what, got[:12], want[:12]))
+
         r = b.ssh("reimu-pns-flash read /tmp/pns-copy.bin", timeout=600)
         check(r.returncode == 0, "a read job (%s)" % (r.stdout + r.stderr).strip()[-120:])
+        same("a read after the chip's reset")
         f = fsr()
         check(f is not None and not f & 1, "after a read job: 3-byte addressing (flag status %s)" % f)
         b.ssh("reimu-pns-flash with-chip true", timeout=120)
         f = fsr()
         check(f is not None and not f & 1, "after with-chip: 3-byte addressing (flag status %s)" % f)
+        b.ssh("rm -f /tmp/pns-copy.bin; reimu-pns-flash read /tmp/pns-copy.bin", timeout=600)
+        same("one more read")
         jedec = b.out("reimu-pns-flash status | grep -o '\"jedec\":\"[^\"]*\"'").strip()
         print("    chip: %s" % jedec)
     finally:

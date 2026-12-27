@@ -629,6 +629,24 @@ def _(ctx):
     sub(ctx, FROMSTOCK, '   for f in $d/etc/systemd/network/*.network; do [ ! -f $f ] || sed -i "s/^DHCP=yes[[:space:]]*\\$/DHCP=true/" $f; done\n', "")
 
 
+PNSFLASH = "meta-mcst/meta-ab64/recipes-mcst/reimu-pns-flash/files/reimu-pns-flash"
+
+
+@check("S161", 161, "reimu-pns-flash: after the PNS chip's reset (3-byte addressing for the host) the SPI1 driver unbound, so the next job probes the chip again, not 4-byte addresses to a 3-byte chip")
+def s161(ctx):
+    t = ctx.src(PNSFLASH)
+    m = re.search(r"^chip_reset\(\) \{\n(.*?)^\}", t, re.M | re.S)
+    body = m.group(1) if m else ""
+    unbind = re.search(r"echo 1e630000\.spi > \$d/unbind", body) is not None
+    order = unbind and body.index("unbind") > body.index("0x99")
+    return order, "chip_reset unbinds 1e630000.spi after the reset: %s" % order
+
+
+@mutant("S161", "the driver left bound after the reset")
+def _(ctx):
+    sub(ctx, PNSFLASH, "    [ -e $d/1e630000.spi ] && echo 1e630000.spi > $d/unbind\n    return 0\n", "    return 0\n")
+
+
 FANDBB = "meta-mcst/meta-common/recipes-mcst/reimu-fand/reimu-fand_0.1.bb"
 FANDPATH = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.path"
 FANDPSVC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.service"

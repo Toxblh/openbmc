@@ -171,6 +171,13 @@ chip_reset() {
     done
     devmem $ctl 32 $o; devmem $cfg 32 $c
     log "PNS flash chip: 4-byte addressing off, reset (for the host's boot loader)"
+    # the driver bound now set the chip up (4-byte addressing) when it probed
+    # it, and would send 4-byte addresses to the reset chip: garbage read, a
+    # write at the wrong place (bug 161). Unbound, the next connect probes it
+    # again (probe())
+    local d=/sys/bus/platform/drivers/spi-aspeed-smc
+    [ -e $d/1e630000.spi ] && echo 1e630000.spi > $d/unbind
+    return 0
 }
 
 # the switch: 1 = the flash is the BMC's, 0 = the host's; read back.
