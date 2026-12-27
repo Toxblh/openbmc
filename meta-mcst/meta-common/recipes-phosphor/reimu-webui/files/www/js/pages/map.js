@@ -380,7 +380,7 @@ function info(pid) {
   }
   if (m.fans[pid]) {
     const d = m.fans[pid];
-    return { title: pid, sub: "разъём вентилятора", rows: [["Контроллер", d.chan], ["Подключён", d.conn ? "да" : "нет"], d.rpm !== null ? ["Обороты", `${d.rpm} об/мин`] : null, d.pct !== null ? ["Мощность", `${Math.round(d.pct)} %`] : d.duty !== null && d.duty !== undefined ? ["Мощность", `${Math.round(d.duty)} %`] : null], note: d.note };
+    return { title: pid, sub: "разъём вентилятора", rows: [["Контроллер", d.chan], ["Подключён", d.conn ? "да" : "нет"], d.rpm !== null ? ["Обороты", `${Math.round(d.rpm)} об/мин`] : null, d.pct !== null ? ["Мощность", `${Math.round(d.pct)} %`] : d.duty !== null && d.duty !== undefined ? ["Мощность", `${Math.round(d.duty)} %`] : null], note: d.note };
   }
   if (pid === "UID") return { title: "UID", sub: "светодиод на задней панели", rows: [["Состояние", !m.uid.known ? "нет данных" : m.uid.on ? "горит синим" : "не горит"]] };
   if ((board.usb.headers || []).includes(pid)) return { title: pid, sub: board.fixed[pid] ? board.fixed[pid][1] : "USB 2.0", rows: m.usb.known ? (m.usb[pid].length ? m.usb[pid].map((u) => ["USB", u.product || u.id]) : [["USB", "пусто"]]) : [["USB", "неизвестно"]] };

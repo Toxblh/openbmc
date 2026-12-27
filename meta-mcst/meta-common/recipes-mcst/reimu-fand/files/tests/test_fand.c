@@ -1856,7 +1856,8 @@ static void t_readings(void)
     CHECK(x && NEAR(x->value, 2000, 5) && NEAR(x->duty, f.z[Z_CPU].out[0].duty, 0.01) && x->at == T, "CPU fan: %.0f rpm at %.0f%%",
           x ? x->value : -1, x ? x->duty : -1);
     x = reading(r, n, "2-004c", "fan1");
-    CHECK(x && NEAR(x->value, 1500, 1) && NEAR(x->duty, f.z[Z_BOARD].out[0].duty, 0.01), "board fan: %.0f rpm", x ? x->value : -1);
+    CHECK(x && isnan(x->value) && NEAR(x->duty, f.z[Z_BOARD].out[0].duty, 0.01), "board fan: no tachometer (X38-X40 have none): no rpm, its drive (%.0f)",
+          x ? x->value : -1);
     x = reading(r, n, "2-002c", "fan1");
     CHECK(x && NEAR(x->value, 3000, 2) && NEAR(x->duty, f.z[Z_BOARD].out[1].duty, 0.01), "case fan 2-002c fan1: %.0f rpm",
           x ? x->value : -1);
@@ -1993,6 +1994,20 @@ static void t_multi_cpu(void)
     hide(2, 0x4c, 0);
     struct config c5 = cfg_test();
     CHECK(cfg_parse(&c5, "CPU_FAN=\"4:0x4c 5:0x4c 6:0x4c 8:0x4c 13:0x4c\"\n", err, FAND_MAX_ERR) == 1, "five CPU fans: refused");
+    /* no tachometer on these (their pin is ALERT, 0x03 bit 2 clear): no rpm, the drive */
+    struct fand_reading rd[FAND_MAX_READINGS];
+    run(&f, 10, HOST_ON);
+    int nr = fand_readings(&f, rd, FAND_MAX_READINGS);
+    const struct fand_reading *x = reading(rd, nr, "13-004c", "fan1");
+    CHECK(x && isnan(x->value) && !isnan(x->duty), "CPU 3's fan: no rpm (not 0), its drive %.0f%%", x ? x->duty : -1);
+    /* the zones named by the profile */
+    struct config cz = c;
+    CHECK(cfg_parse(&cz, "ZONE_CPU_NAME=\"Процессоры (X24, X26, X22, X20)\"\nZONE_BOARD_NAME=\"Плата\"\n", err, FAND_MAX_ERR) == 0, "zone names parse");
+    fand_reconfig(&f, &cz);
+    struct buf jb = { 0 };
+    fand_json(&f, &jb);
+    CHECK(jb.s && strstr(jb.s, "Процессоры (X24, X26, X22, X20)") && strstr(jb.s, "\"Плата\"") && !strstr(jb.s, "X37"), "the page's zone names: the profile's");
+    free(jb.s);
 }
 
 static void t_target(void)

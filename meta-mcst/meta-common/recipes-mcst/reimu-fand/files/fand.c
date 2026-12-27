@@ -47,7 +47,8 @@
 const char *const group_id[NGROUPS] = { "pcs", "vrm", "iohub", "gpu" };
 static const char *const group_name[NGROUPS] = { "Процессор (PCS)", "VRM", "IOHUB", "GPU (агент хоста)" };
 const char *const zone_id[NZONES] = { "cpu", "board" };
-static const char *const zone_name[NZONES] = { "Процессор (X37)", "Плата и корпус (X38–X40, EMC2305)" };
+/* the 1E8CB-uATX's; a board profile names its own (ZONE_CPU_NAME, ZONE_BOARD_NAME) */
+static const char *const zone_name_default[NZONES] = { "Процессор (X37)", "Плата и корпус (X38–X40, EMC2305)" };
 const char *const mode_name[3] = { "auto", "manual", "full" };
 
 int fand_quiet;
@@ -329,6 +330,7 @@ void cfg_defaults(struct config *c)
     c->pwm_freq = 12;
     c->pwm_fast = 0;
     c->lm_guard_all = 1;
+    c->zone_name[0][0] = c->zone_name[1][0] = 0;
     c->guard_ms = 5000;
     c->guard_corrupt_regs = 4;
     c->pcs_bus = 5;
@@ -554,6 +556,14 @@ static void cfg_line(struct config *c, char *line, int lineno, int pass, char er
         if (!*v || !strcasecmp(v, "none")) c->gpu_file[0] = 0;
         else if (v[0] != '/' || strlen(v) >= sizeof(c->gpu_file)) add_err(err, maxerr, nerr, "%s=%s: not an absolute path", k, v);
         else snprintf(c->gpu_file, sizeof(c->gpu_file), "%s", v);
+        return;
+    }
+    if (!strcmp(k, "ZONE_CPU_NAME") || !strcmp(k, "ZONE_BOARD_NAME"))
+    {
+        char *dst = c->zone_name[k[5] == 'C' ? Z_CPU : Z_BOARD];
+        if (strlen(v) >= sizeof(c->zone_name[0]) || strpbrk(v, "\"\\"))
+            add_err(err, maxerr, nerr, "%s: at most %d bytes, no quotes or backslashes", k, (int)sizeof(c->zone_name[0]) - 1);
+        else snprintf(dst, sizeof(c->zone_name[0]), "%s", v);
         return;
     }
     if (!strcmp(k, "LM96163_GUARD"))
@@ -1502,10 +1512,11 @@ static void read_extras(struct fand *f)
                     o->t_local_at = f->now;
                 }
                 if (o->has_tach) continue; /* read_tach() every poll */
-                int lo = hw_rd_byte(b, a, 0x46), hi = lo >= 0 ? hw_rd_byte(b, a, 0x47) : -1;
-                if (hi < 0) continue;
-                int count = (hi << 8 | lo) & 0xfffc;
-                o->fan[0] = count == 0 || count == 0xfffc ? 0 : 5400000.0 / count;
+                /* no tachometer by the config (the 1E8CB-uATX's board fan chip,
+                 * the 4E8CB-MSWTX's CPU fan chips): no rpm, not "0 rpm". What
+                 * the chip counts then means nothing: its pin may be ALERT, or
+                 * TACH in the host's mode 11, which reads 0 below 50 % */
+                o->fan[0] = NAN;
                 o->fan_at[0] = f->now;
                 continue;
             }
@@ -2249,7 +2260,7 @@ void fand_json(const struct fand *f, struct buf *b)
         const struct zone *z = &f->z[zi];
         int run = f->phase == PH_RUN;
         buf_printf(b, "%s{\"id\":\"%s\",\"name\":", zi ? "," : "", zone_id[zi]);
-        buf_jstr(b, zone_name[zi]);
+        buf_jstr(b, f->c.zone_name[zi][0] ? f->c.zone_name[zi] : zone_name_default[zi]);
         buf_printf(b, ",\"mode\":\"%s\",\"duty\":", mode_name[z->mode]);
         buf_num(b, run ? z->duty : NAN, 1);
         buf_printf(b, ",\"demand\":");

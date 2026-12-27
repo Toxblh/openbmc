@@ -8,7 +8,7 @@ import { ASPEED_LOGO } from "./chip-aspeed.js";
 
 export const SILK = "#8d9096";
 export const clip = (s, n) => s.slice(0, n);
-export const fanText = (d) => (d.rpm !== null ? `${d.rpm} об/мин` : `${Math.round(d.pct)} %`);
+export const fanText = (d) => (d.rpm !== null ? `${Math.round(d.rpm)} об/мин` : `${Math.round(d.pct)} %`);
 const stateText = (d) => (d.state === "empty" ? "пусто" : "неизвестно");
 
 // ------------------------------------------------------------------ the plate's own

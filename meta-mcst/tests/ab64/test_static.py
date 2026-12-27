@@ -943,6 +943,8 @@ FAND_MUTANTS = [
      "    return 0;\n    for (int g = 0; g < NGROUPS; g++)\n    {\n        if (g == G_GPU) continue;", "bug 139: nothing of what reimu-fand reads handed over (others read its chips again)"),
     ("35o", "fand.c", "    z->nout = c->ncpu_fan;\n", "    z->nout = 1;\n", "bug 153: only the first CPU fan driven (the 4E8CB-MSWTX has one per CPU)"),
     ("35p", "fand.c", "    if (!f->c.lm_guard_all) return n;\n", "", "bug 153: LM96163_GUARD=pwm ignored: the 4E8CB-MSWTX's own chip setup overwritten with the 1E8CB-uATX's"),
+    ("35q", "fand.c", "                o->fan[0] = NAN;\n", "                o->fan[0] = 0;\n", "bug 157: a fan chip without a tachometer shown at 0 rpm"),
+    ("35r", "fand.c", "        buf_jstr(b, f->c.zone_name[zi][0] ? f->c.zone_name[zi] : zone_name_default[zi]);\n", "        buf_jstr(b, zone_name_default[zi]);\n", "bug 157: the 1E8CB-uATX's zone names on every board"),
 ]
 
 

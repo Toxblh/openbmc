@@ -68,6 +68,7 @@ struct config
     int pwm_freq;     /* LM96163 0x4D, pinned: a value read from a chip can be corruption */
     int pwm_fast;     /* LM96163 0x4A bit 3 clear (the 360 kHz clock) */
     int lm_guard_all; /* LM96163: its config and limits guarded too (the 1E8CB-uATX's image); 0: the PWM ones only */
+    char zone_name[2][64]; /* the zones' names for the page (Z_CPU, Z_BOARD), "" the 1E8CB-uATX's */
     int guard_ms;     /* the whole setup of the chips checked this often */
     int guard_corrupt_regs; /* this many setup registers wrong at once: corruption */
     int pcs_bus, npcs, pcs[FAND_MAX_SENS];
