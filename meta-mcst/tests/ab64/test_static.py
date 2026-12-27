@@ -659,13 +659,20 @@ def s159(ctx):
     enabled = bool(m) and "reimu-fand-board.path" in m.group(1).split()
     watched = unit_get(pth, "PathChanged")
     reload = "try-reload-or-restart reimu-fand.service" in " ".join(unit_get(svc, "ExecStart"))
-    ok = enabled and "/var/volatile/motherboard_devtree.dtb" in watched and reload and "file://reimu-fand-board.service" in bb
-    return ok, "enabled %s, watches %s, reloads %s" % (enabled, watched, reload)
+    # bug 163: After= a service of multi-user: an ordering cycle with paths.target, the start dropped
+    late = [u for u in unit_get(pth, "After") for u in u.split() if u.endswith(".service")]
+    ok = enabled and "/var/volatile/motherboard_devtree.dtb" in watched and reload and "file://reimu-fand-board.service" in bb and not late
+    return ok, "enabled %s, watches %s, reloads %s, after services %s" % (enabled, watched, reload, late)
 
 
 @mutant("S159", "the path unit not enabled")
 def _(ctx):
     sub(ctx, FANDBB, '"reimu-fand.service reimu-fand-board.path"', '"reimu-fand.service"')
+
+
+@mutant("S159", "bug 163: After=reimu-fand.service (an ordering cycle with paths.target)")
+def _(ctx):
+    sub(ctx, FANDPATH, "[Path]\n", "After=reimu-fand.service\n\n[Path]\n")
 
 
 @mutant("S159", "the device tree not watched")
