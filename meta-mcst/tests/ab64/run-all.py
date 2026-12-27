@@ -46,6 +46,7 @@ CONTAINER_SUITES = {"test_static": ["python3", AB + "/test_static.py"], "test_ab
                     "test_reimu_usbnet": ["python3", AB + "/../../meta-common/recipes-mcst/reimu-usbnet/files/tests/test_usbnet.py"]}
 WWW = "meta-common/recipes-phosphor/reimu-webui/files/www"
 HWMON_TESTS = "meta-common/recipes-mcst/reimu-hwmon/files/tests"
+ROFS_HOOK = "meta-ab64/recipes-phosphor/initrdscripts/files/reimu-ab-rofs"
 QEMU_SUITES = ["ab", "agentux", "docs_smoke", "fand", "fru_sensors", "hostlink", "ipmi_redfish",
                "kvm_hid", "logs", "overheatd", "pns", "regressions", "usbnet"]
 # bug-for-bug: stock + new need both images, the group list below is the new one's
@@ -194,7 +195,8 @@ def main():
     src, img = os.path.join(out, "src"), os.path.join(WORK, "runs", "image")
     os.makedirs(src)
     # (+ the device trees the sensor tests give the BMC)
-    what = "meta-mcst/tests meta-mcst/tools meta-mcst/%s meta-mcst/%s" % (WWW, HWMON_TESTS)
+    # (+ the initramfs hook reimu-ab-from-stock appends with the seed: REGRESSIONS 162)
+    what = "meta-mcst/tests meta-mcst/tools meta-mcst/%s meta-mcst/%s meta-mcst/%s" % (WWW, HWMON_TESTS, ROFS_HOOK)
     if DOCKER:
         subprocess.check_call("docker exec %s tar -C %s/.. -cf - %s | tar -xf - -C %s" % (DOCKER, TREE, what, src), shell=True)
     else:
