@@ -1,0 +1,355 @@
+From fbe7932ca138cfabd5644b9eb27131ed39d24c16 Mon Sep 17 00:00:00 2001
+From: Toxblh <toxblh@gmail.com>
+Date: Sun, 27 Dec 2026 22:48:09 +0000
+Subject: [PATCH] reimu-kvm: the direct KVM stream through the web UI's port
+
+/reimu/kvm relays a websocket to reimu-kvm on /run/reimu-kvm/ws.sock (the same
+protocol as its own port, without TLS), for a BMC that only the web UI's port
+reaches (NAT, a forward to 443 alone). Reading from reimu-kvm waits while the
+browser's side has frames queued, so reimu-kvm skips frames as for a slow
+viewer. The websocket connection sets each message's kind when it writes it:
+set when queued, a text queued behind a binary sent that binary as text.
+---
+ http/websocket.hpp     |  23 ++++-
+ include/reimu_kvm.hpp  | 224 +++++++++++++++++++++++++++++++++++++++++
+ src/webserver_main.cpp |   2 +
+ 3 files changed, 245 insertions(+), 4 deletions(-)
+ create mode 100644 include/reimu_kvm.hpp
+
+diff --git a/http/websocket.hpp b/http/websocket.hpp
+index 40fbcc01..3635a347 100644
+--- a/http/websocket.hpp
++++ b/http/websocket.hpp
+@@ -34,6 +34,11 @@ struct Connection : std::enable_shared_from_this<Connection>
+     virtual void sendText(const std::string_view msg) = 0;
+     virtual void sendText(std::string&& msg) = 0;
+     virtual void close(const std::string_view msg = "quit") = 0;
++    // messages queued, not written yet (a relay's back-pressure)
++    virtual std::size_t pending() const
++    {
++        return 0;
++    }
+     virtual boost::asio::io_context& getIoContext() = 0;
+     virtual ~Connection() = default;
+ 
+@@ -141,34 +146,41 @@ class ConnectionImpl : public Connection
+         });
+     }
+ 
++    // each message keeps its own kind: set when it is written, not when it is
++    // queued (a text queued behind a binary turned that binary into text)
+     void sendBinary(const std::string_view msg) override
+     {
+-        ws.binary(true);
+         outBuffer.emplace_back(msg);
++        outText.push_back(false);
+         doWrite();
+     }
+ 
+     void sendBinary(std::string&& msg) override
+     {
+-        ws.binary(true);
+         outBuffer.emplace_back(std::move(msg));
++        outText.push_back(false);
+         doWrite();
+     }
+ 
+     void sendText(const std::string_view msg) override
+     {
+-        ws.text(true);
+         outBuffer.emplace_back(msg);
++        outText.push_back(true);
+         doWrite();
+     }
+ 
+     void sendText(std::string&& msg) override
+     {
+-        ws.text(true);
+         outBuffer.emplace_back(std::move(msg));
++        outText.push_back(true);
+         doWrite();
+     }
+ 
++    std::size_t pending() const override
++    {
++        return outBuffer.size();
++    }
++
+     void close(const std::string_view msg) override
+     {
+         ws.async_close(
+@@ -244,11 +256,13 @@ class ConnectionImpl : public Connection
+             return;
+         }
+         doingWrite = true;
++        ws.text(outText.front());
+         ws.async_write(boost::asio::buffer(outBuffer.front()),
+                        [this, self(shared_from_this())](
+                            boost::beast::error_code ec, std::size_t) {
+                            doingWrite = false;
+                            outBuffer.erase(outBuffer.begin());
++                           outText.erase(outText.begin());
+                            if (ec == boost::beast::websocket::error::closed)
+                            {
+                                // Do nothing here.  doRead handler will call the
+@@ -275,6 +289,7 @@ class ConnectionImpl : public Connection
+                                        std::string::allocator_type>
+         inBuffer;
+     std::vector<std::string> outBuffer;
++    std::vector<bool> outText;
+     bool doingWrite = false;
+ 
+     std::function<void(Connection&, std::shared_ptr<bmcweb::AsyncResp>)>
+diff --git a/include/reimu_kvm.hpp b/include/reimu_kvm.hpp
+new file mode 100644
+index 00000000..5c17cef5
+--- /dev/null
++++ b/include/reimu_kvm.hpp
+@@ -0,0 +1,224 @@
++#pragma once
++#include <app.hpp>
++#include <async_resp.hpp>
++#include <boost/asio/local/stream_protocol.hpp>
++#include <boost/asio/steady_timer.hpp>
++#include <boost/beast/core/buffers_to_string.hpp>
++#include <boost/beast/core/flat_buffer.hpp>
++#include <boost/beast/websocket.hpp>
++#include <boost/container/flat_map.hpp>
++#include <websocket.hpp>
++
++#include <chrono>
++#include <deque>
++#include <memory>
++#include <string>
++#include <utility>
++
++namespace crow
++{
++namespace reimu_kvm
++{
++
++// The direct KVM stream (reimu-kvm: the video engine's JPEG, the host's
++// H.264, keyboard and mouse as HID usages) through the web UI's own port, for
++// a BMC that only this port reaches (NAT, a forward to 443 alone). reimu-kvm
++// speaks the same websocket on /run/reimu-kvm/ws.sock as on its own port,
++// without TLS; every message is relayed as it is, text or binary. While the
++// browser's side has frames queued, nothing more is read from reimu-kvm: it
++// then skips frames itself, as for a slow viewer on its own port.
++class Relay : public std::enable_shared_from_this<Relay>
++{
++  public:
++    explicit Relay(crow::websocket::Connection& connIn) :
++        conn(connIn), ws(connIn.getIoContext()), timer(connIn.getIoContext())
++    {}
++
++    void start()
++    {
++        ws.next_layer().async_connect(
++            boost::asio::local::stream_protocol::endpoint(
++                "/run/reimu-kvm/ws.sock"),
++            [self(shared_from_this())](const boost::system::error_code& ec) {
++                if (self->closed)
++                {
++                    return;
++                }
++                if (ec)
++                {
++                    BMCWEB_LOG_ERROR << "reimu-kvm: can't connect: " << ec;
++                    self->closeConn("KVM service is unavailable");
++                    return;
++                }
++                self->ws.read_message_max(8 * 1024 * 1024);
++                self->ws.async_handshake(
++                    "localhost", "/kvm",
++                    [self](const boost::system::error_code& ec2) {
++                        if (self->closed)
++                        {
++                            return;
++                        }
++                        if (ec2)
++                        {
++                            BMCWEB_LOG_ERROR << "reimu-kvm: handshake: "
++                                             << ec2;
++                            self->closeConn("KVM service refused");
++                            return;
++                        }
++                        self->open = true;
++                        self->doRead();
++                        self->doWrite();
++                    });
++            });
++    }
++
++    void send(const std::string& data, bool text)
++    {
++        // input events are small and few: a client flooding them is cut off
++        if (input.size() >= maxInput)
++        {
++            closeConn("Input overflow");
++            return;
++        }
++        input.emplace_back(text, data);
++        doWrite();
++    }
++
++    void stop()
++    {
++        closed = true;
++        timer.cancel();
++        boost::system::error_code ec;
++        ws.next_layer().close(ec);
++    }
++
++  private:
++    void closeConn(const std::string& reason)
++    {
++        if (!closed)
++        {
++            closed = true;
++            conn.close(reason);
++        }
++    }
++
++    void doRead()
++    {
++        if (conn.pending() > maxQueued)
++        {
++            timer.expires_after(std::chrono::milliseconds(5));
++            timer.async_wait([self(shared_from_this())](
++                                 const boost::system::error_code& ec) {
++                if (!ec && !self->closed)
++                {
++                    self->doRead();
++                }
++            });
++            return;
++        }
++        ws.async_read(buffer, [self(shared_from_this())](
++                                  const boost::system::error_code& ec,
++                                  std::size_t) {
++            if (self->closed)
++            {
++                return;
++            }
++            if (ec)
++            {
++                BMCWEB_LOG_DEBUG << "reimu-kvm: read: " << ec;
++                self->closeConn("KVM service closed the stream");
++                return;
++            }
++            std::string msg = boost::beast::buffers_to_string(
++                self->buffer.data());
++            self->buffer.consume(self->buffer.size());
++            if (self->ws.got_text())
++            {
++                self->conn.sendText(std::move(msg));
++            }
++            else
++            {
++                self->conn.sendBinary(std::move(msg));
++            }
++            self->doRead();
++        });
++    }
++
++    void doWrite()
++    {
++        if (!open || writing || input.empty() || closed)
++        {
++            return;
++        }
++        writing = true;
++        ws.text(input.front().first);
++        ws.async_write(
++            boost::asio::buffer(input.front().second),
++            [self(shared_from_this())](const boost::system::error_code& ec,
++                                       std::size_t) {
++                self->writing = false;
++                if (self->closed)
++                {
++                    return;
++                }
++                if (ec)
++                {
++                    BMCWEB_LOG_ERROR << "reimu-kvm: write: " << ec;
++                    self->closeConn("Error writing to KVM service");
++                    return;
++                }
++                self->input.pop_front();
++                self->doWrite();
++            });
++    }
++
++    static constexpr std::size_t maxInput = 512;
++    static constexpr std::size_t maxQueued = 2;
++
++    crow::websocket::Connection& conn;
++    boost::beast::websocket::stream<
++        boost::asio::local::stream_protocol::socket>
++        ws;
++    boost::asio::steady_timer timer;
++    boost::beast::flat_buffer buffer;
++    std::deque<std::pair<bool, std::string>> input;
++    bool open = false;
++    bool writing = false;
++    bool closed = false;
++};
++
++static boost::container::flat_map<crow::websocket::Connection*,
++                                  std::shared_ptr<Relay>>
++    relays;
++
++inline void requestRoutes(App& app)
++{
++    BMCWEB_ROUTE(app, "/reimu/kvm")
++        .privileges({"ConfigureComponents", "ConfigureManager"})
++        .websocket()
++        .onopen([](crow::websocket::Connection& conn,
++                   const std::shared_ptr<bmcweb::AsyncResp>&) {
++            auto relay = std::make_shared<Relay>(conn);
++            relays[&conn] = relay;
++            relay->start();
++        })
++        .onclose([](crow::websocket::Connection& conn, const std::string&) {
++            auto it = relays.find(&conn);
++            if (it != relays.end())
++            {
++                it->second->stop();
++                relays.erase(it);
++            }
++        })
++        .onmessage([](crow::websocket::Connection& conn,
++                      const std::string& data, bool isText) {
++            auto it = relays.find(&conn);
++            if (it != relays.end())
++            {
++                it->second->send(data, isText);
++            }
++        });
++}
++
++} // namespace reimu_kvm
++} // namespace crow
+diff --git a/src/webserver_main.cpp b/src/webserver_main.cpp
+index 501de0fb..127ab241 100644
+--- a/src/webserver_main.cpp
++++ b/src/webserver_main.cpp
+@@ -15,6 +15,7 @@
+ #include <redfish.hpp>
+ #include <redfish_v1.hpp>
+ #include <reimu_metrics.hpp>
++#include <reimu_kvm.hpp>
+ #include <reimu_serial.hpp>
+ #include <sdbusplus/asio/connection.hpp>
+ #include <sdbusplus/bus.hpp>
+@@ -99,6 +100,7 @@ int main(int /*argc*/, char** /*argv*/)
+ 
+ #ifdef BMCWEB_ENABLE_REIMU_SERIAL_WEBSOCKET
+     crow::reimu_serial::requestRoutes(app);
++    crow::reimu_kvm::requestRoutes(app);
+ #endif
+ 
+ #ifdef BMCWEB_ENABLE_IBM_MANAGEMENT_CONSOLE
+-- 
+2.54.0
+

@@ -10,3 +10,6 @@ SRC_URI += " file://0003-reimu-metrics-for-Prometheus.patch "
 # OpenSSL 3: the RSA_/EC_KEY_ calls of its certificate code are deprecated
 # there, not gone; the build has -Werror (no behaviour change)
 CXXFLAGS_append = " -Wno-error=deprecated-declarations"
+# /reimu/kvm: the direct KVM stream (reimu-kvm) through the web UI's own port;
+# each websocket message written with its own kind (text or binary)
+SRC_URI += " file://0004-reimu-kvm-stream-through-the-web-UI-port.patch "

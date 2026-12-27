@@ -26,6 +26,7 @@ let wantConnected = false;
 let retryTimer = null;
 const st = { frames: 0, lastFrames: 0, fps: 0, bytes: 0, lastBytes: 0, bps: 0 };
 let source = null; // "h264" | "direct" | "vnc" while connected
+let viaWeb = false; // the direct stream through bmcweb on the page's port (/reimu/kvm)
 let directFailed = false; // the direct stream did not open: fall back to VNC in auto
 const SOURCES = { auto: "Авто", h264: "H.264 с хоста (видеокарта)", direct: "Прямой JPEG (видеодвижок BMC)", vnc: "VNC" };
 // the host's codec: what the browser decodes before a stream, what the host
@@ -307,12 +308,12 @@ function setState(text, showOverlay, withButton, ...extra) {
 
 const SRC_TEXT = {
   h264: () => `${hostName()} с хоста`,
-  direct: () => "прямой JPEG",
+  direct: () => (viaWeb ? "прямой JPEG через порт веб-интерфейса" : "прямой JPEG"),
   vnc: () => "VNC",
 };
 const ENGINE_TEXT = {
   h264: () => `${hostName()} видеокарты хоста (reimu-h264) → BMC → браузер`,
-  direct: () => "JPEG видеодвижка AST2500 → браузер (reimu-kvm, :8443)",
+  direct: () => (viaWeb ? "JPEG видеодвижка AST2500 → reimu-kvm → bmcweb → браузер" : "JPEG видеодвижка AST2500 → браузер (reimu-kvm, :8443)"),
   vnc: () => "JPEG видеодвижка AST2500 → obmc-ikvm → bmcweb",
 };
 
@@ -403,7 +404,7 @@ async function connect() {
     const ticket = await directTicket();
     connecting = false;
     if (!root || rfb) return;
-    if (ticket) return connectDirect(ticket);
+    if (ticket) return connectDirect(proxyOnly() ? { ...ticket, proxy: true } : ticket);
     if (prefs.source !== "auto") {
       setState("прямой поток недоступен: сервис reimu-kvm не запущен на BMC", true, true);
       return;
@@ -421,10 +422,26 @@ const wantH264 = () => prefs.source === "h264" || prefs.source === "auto";
 // the host's stream, as H.265 when the browser decodes it
 const askHostStream = (r, addr) => hevcSupported().then((hevc) => rfb === r && r.useHost(addr, hevc));
 
+// the direct port didn't answer from this address before: the stream through
+// the page's own port first (per address: the same BMC may be reached both
+// ways). A stream that opened through the port clears it.
+function proxyOnly(set) {
+  const k = `reimu-kvm-proxy:${location.host}`;
+  try {
+    if (set === true) localStorage.setItem(k, "1");
+    else if (set === false) localStorage.removeItem(k);
+    return localStorage.getItem(k) === "1";
+  } catch (e) {
+    return false;
+  }
+}
+
 function connectDirect(ticket) {
   const r = (rfb = new DirectKvm(screen, ticket));
   applyPrefs();
   r.addEventListener("connect", () => {
+    viaWeb = !!ticket.proxy;
+    if (!ticket.proxy) proxyOnly(false);
     setSource("direct");
     setState("подключено", false);
     r.settings(QUALITY[prefs.quality][1]);
@@ -490,9 +507,16 @@ function connectDirect(ticket) {
     if (!e.detail.opened && !e.detail.clean) {
       // no answer at all on the port (not forwarded, firewalled): Auto goes
       // on with VNC through the web UI's own port (bug 165)
-      if (e.detail.timedOut && prefs.source === "auto") {
+      if (e.detail.timedOut && !ticket.proxy) {
+        // the same stream through the page's own port; remembered for this
+        // address, so the next time starts there
+        proxyOnly(true);
+        toast(`Порт ${ticket.port} не отвечает (проброшен только HTTPS?): прямой поток через порт веб-интерфейса`, "ok");
+        return connectDirect({ ...ticket, proxy: true });
+      }
+      if (ticket.proxy && prefs.source === "auto") {
         directFailed = true;
-        toast(`Порт ${ticket.port} прямого потока не отвечает (проброшен только HTTPS?): KVM через VNC`, "err");
+        toast("Прямой поток не открылся и через порт веб-интерфейса: KVM через VNC", "err");
         return connect();
       }
       // never opened: most likely the certificate of the port

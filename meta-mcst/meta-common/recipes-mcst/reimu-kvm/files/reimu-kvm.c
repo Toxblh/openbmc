@@ -68,6 +68,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <systemd/sd-bus.h>
 #include <time.h>
@@ -80,6 +81,7 @@
 
 static const char *video_path = "/dev/video0", *kbd_path = "/dev/hidg0", *ptr_path = "/dev/hidg1";
 static const char *cert_path = "/etc/ssl/certs/https/server.pem";
+static const char *proxy_path = "/run/reimu-kvm/ws.sock";
 static int port = 8443, want_fps = 60, quality = 0, sub420 = 1, verbose;
 
 static int ep;
@@ -695,6 +697,12 @@ static int out_put(struct client *c, const void *p, size_t n)
 static int flush(struct client *c)
 {
     while (c->outoff < c->outlen) {
+        if (!c->ssl) { // bmcweb's proxy on the unix socket: no TLS
+            ssize_t w = write(c->fd, c->out + c->outoff, c->outlen - c->outoff);
+            if (w > 0) { c->outoff += w; continue; }
+            if (w < 0 && (errno == EAGAIN || errno == EINTR)) { client_poll(c, 1); return 0; }
+            return -1;
+        }
         int n = SSL_write(c->ssl, c->out + c->outoff, (int)(c->outlen - c->outoff));
         if (n > 0) { c->outoff += n; continue; }
         int e = SSL_get_error(c->ssl, n);
@@ -791,7 +799,9 @@ static void handle_http(struct client *c)
     const char *t = strstr(path, "t=");
     char tk[40] = "";
     if (t) sscanf(t + 2, "%39[0-9a-f]", tk);
-    if (strncmp(path, "/kvm", 4) || !ticket_take(tk) || !hdr(req, "Sec-WebSocket-Key", key, sizeof key)) {
+    // bmcweb's proxy (the unix socket, root only) has checked the session
+    // itself: no ticket there
+    if (strncmp(path, "/kvm", 4) || (c->ssl && !ticket_take(tk)) || !hdr(req, "Sec-WebSocket-Key", key, sizeof key)) {
         http_reply(c, "403 Forbidden", "forbidden");
         c->state = -1;
         return;
@@ -1117,8 +1127,13 @@ static void client_io(struct client *c, uint32_t events)
     }
     for (;;) {
         if (c->inlen >= sizeof c->in - 1) { client_close(c); return; }
-        int n = SSL_read(c->ssl, c->in + c->inlen, (int)(sizeof c->in - 1 - c->inlen));
-        if (n <= 0) {
+        int n;
+        if (!c->ssl) {
+            ssize_t r = read(c->fd, c->in + c->inlen, sizeof c->in - 1 - c->inlen);
+            if (r < 0 && (errno == EAGAIN || errno == EINTR)) break;
+            if (r <= 0) { client_close(c); return; }
+            n = (int)r;
+        } else if ((n = SSL_read(c->ssl, c->in + c->inlen, (int)(sizeof c->in - 1 - c->inlen))) <= 0) {
             int e = SSL_get_error(c->ssl, n);
             if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) break;
             client_close(c);
@@ -1142,7 +1157,9 @@ static void client_io(struct client *c, uint32_t events)
     }
 }
 
-static void accept_client(int lfd)
+// tls 0: bmcweb's proxy (/reimu/kvm on the web UI's own port) on the unix
+// socket: the same HTTP upgrade and ticket, no TLS (bmcweb has it)
+static void accept_client(int lfd, int tls)
 {
     for (;;) {
         int fd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -1152,16 +1169,18 @@ static void accept_client(int lfd)
             if (!clients[i]) { slot = i; break; }
         if (slot < 0) { close(fd); continue; }
         int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        if (tls) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         int sb = 1 << 20;
         setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
         struct client *c = calloc(1, sizeof *c);
         c->kind = K_CLIENT;
         c->fd = fd;
-        c->ssl = SSL_new(ctx);
-        SSL_set_fd(c->ssl, fd);
-        SSL_set_mode(c->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-        c->state = C_TLS;
+        if (tls) {
+            c->ssl = SSL_new(ctx);
+            SSL_set_fd(c->ssl, fd);
+            SSL_set_mode(c->ssl, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+            c->state = C_TLS;
+        } else c->state = C_HTTP;
         clients[slot] = c;
         struct epoll_event ev = { .events = EPOLLIN, .data.ptr = c };
         epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
@@ -1334,6 +1353,18 @@ int main(int argc, char **argv)
         struct epoll_event uev = { .events = EPOLLIN, .data.u32 = 0xfffffff3 };
         epoll_ctl(ep, EPOLL_CTL_ADD, ufd, &uev);
     } else LOG("UDP %d: %s (no host announcements)", port, strerror(errno));
+    // bmcweb's proxy: the direct stream through the web UI's own port, when
+    // only that one reaches the BMC (NAT, a forward to 443 alone); root only
+    int pfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    struct sockaddr_un pa = { .sun_family = AF_UNIX };
+    snprintf(pa.sun_path, sizeof pa.sun_path, "%s", proxy_path);
+    unlink(pa.sun_path);
+    mode_t um = umask(077);
+    if (pfd >= 0 && !bind(pfd, (struct sockaddr *)&pa, sizeof pa) && !listen(pfd, 8)) {
+        struct epoll_event pev = { .events = EPOLLIN, .data.u32 = 0xfffffff6 };
+        epoll_ctl(ep, EPOLL_CTL_ADD, pfd, &pev);
+    } else LOG("%s: %s (no stream through the web UI's port)", proxy_path, strerror(errno));
+    umask(um);
     hid_open(&kbd); // the keyboard's LED reports are read from the start
     hid_open(&ptr);
     hid_flush(&kbd), hid_flush(&ptr); // the release hid_open queued
@@ -1352,7 +1383,8 @@ int main(int argc, char **argv)
             uint32_t tag = evs[i].data.u32;
             if (tag == TAG_KBD) hid_io(&kbd, evs[i].events);
             else if (tag == TAG_PTR) hid_io(&ptr, evs[i].events);
-            else if (tag == 0xfffffff1) accept_client(lfd);
+            else if (tag == 0xfffffff1) accept_client(lfd, 1);
+            else if (tag == 0xfffffff6) accept_client(pfd, 0);
             else if (tag == 0xfffffff2) while (sd_bus_process(bus, NULL) > 0) ;
             else if (tag == 0xfffffff3) announce_read(ufd);
             else if (tag == 0xfffffff0) { if (vfd >= 0) video_ready(evs[i].events); }

@@ -84,7 +84,7 @@ export async function directTicket() {
 }
 
 export class DirectKvm extends EventTarget {
-  static openTimeoutMs = 6000;
+  static openTimeoutMs = 2500;
   constructor(screen, ticket) {
     super();
     this._screen = screen;
@@ -116,11 +116,14 @@ export class DirectKvm extends EventTarget {
     this._cursor = { move: (cx, cy) => this._moveCursor(cx, cy) };
     this._bindInput();
 
-    const ws = (this._ws = new WebSocket(`wss://${location.hostname}:${ticket.port}/kvm?t=${ticket.ticket}`));
+    // ticket.proxy: through bmcweb on the page's own port (/reimu/kvm), for a
+    // BMC that only that port reaches, whatever it is forwarded as (bug 165)
+    const url = ticket.proxy ? `wss://${location.host}/reimu/kvm` : `wss://${location.hostname}:${ticket.port}/kvm?t=${ticket.ticket}`;
+    const ws = (this._ws = new WebSocket(url));
     ws.binaryType = "arraybuffer";
     // a port nobody forwards (only HTTPS reaches a BMC behind NAT) drops the
     // SYN: the socket would wait for minutes, the page "подключение…" all
-    // that time (4E8CB-MSWTX remote, bug 165). Not open in 6 s: given up
+    // that time (4E8CB-MSWTX remote, bug 165). Not open in 2.5 s (a reachable port opens in well under a second): given up
     this._openTimer = setTimeout(() => {
       if (ws.readyState !== WebSocket.CONNECTING) return;
       this._timedOut = true;
