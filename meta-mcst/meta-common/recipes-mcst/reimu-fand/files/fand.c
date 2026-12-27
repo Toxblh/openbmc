@@ -328,6 +328,7 @@ void cfg_defaults(struct config *c)
     c->host_probe = 1;
     c->pwm_freq = 12;
     c->pwm_fast = 0;
+    c->lm_guard_all = 1;
     c->guard_ms = 5000;
     c->guard_corrupt_regs = 4;
     c->pcs_bus = 5;
@@ -338,7 +339,8 @@ void cfg_defaults(struct config *c)
     c->vrm[0] = 0x44;
     c->vrm[1] = 0x45;
     c->vrm[2] = 0x46;
-    c->cpu_fan = (struct devaddr){ 6, 0x4c };
+    c->ncpu_fan = 1;
+    c->cpu_fan[0] = (struct devaddr){ 6, 0x4c };
     c->board_fan = (struct devaddr){ 2, 0x4c };
     c->iohub = (struct devaddr){ 2, 0x4c };
     snprintf(c->gpu_file, sizeof(c->gpu_file), "/run/reimu-hostlink/gpu-temp");
@@ -554,6 +556,13 @@ static void cfg_line(struct config *c, char *line, int lineno, int pass, char er
         else snprintf(c->gpu_file, sizeof(c->gpu_file), "%s", v);
         return;
     }
+    if (!strcmp(k, "LM96163_GUARD"))
+    {
+        if (!strcasecmp(v, "all")) c->lm_guard_all = 1;
+        else if (!strcasecmp(v, "pwm")) c->lm_guard_all = 0;
+        else add_err(err, maxerr, nerr, "%s=%s: not all or pwm", k, v);
+        return;
+    }
     if (!strcmp(k, "LM96163_PWM_CLOCK"))
     {
         if (!strcasecmp(v, "slow")) c->pwm_fast = 0;
@@ -571,21 +580,48 @@ static void cfg_line(struct config *c, char *line, int lineno, int pass, char er
     }
     if (!strcmp(k, "PCS_ADDRS"))
     {
-        if (parse_addrs(v, c->pcs, &c->npcs, 0)) add_err(err, maxerr, nerr, "%s=%s: not 1..8 addresses", k, v);
+        if (parse_addrs(v, c->pcs, &c->npcs, 0)) add_err(err, maxerr, nerr, "%s=%s: not 1..%d addresses", k, v, FAND_MAX_SENS);
         return;
     }
     if (!strcmp(k, "VRM_ADDRS"))
     {
-        if (parse_addrs(v, c->vrm, &c->nvrm, 1)) add_err(err, maxerr, nerr, "%s=%s: not 1..8 addresses or none", k, v);
+        if (parse_addrs(v, c->vrm, &c->nvrm, 1)) add_err(err, maxerr, nerr, "%s=%s: not 1..%d addresses or none", k, v, FAND_MAX_SENS);
         return;
     }
     struct devaddr d;
-    if (!strcmp(k, "CPU_FAN") || !strcmp(k, "BOARD_FAN") || !strcmp(k, "IOHUB"))
+    if (!strcmp(k, "CPU_FAN"))
+    {
+        /* one chip, or one per CPU: "4:0x4c 6:0x4c ..." */
+        struct devaddr a[FAND_MAX_CPU_FAN];
+        int n = 0;
+        const char *p = v;
+        while (*p)
+        {
+            while (isspace((unsigned char)*p) || *p == ',') p++;
+            if (!*p) break;
+            int r = n < FAND_MAX_CPU_FAN ? parse_dev(p, &a[n]) : -1;
+            if (r < 0)
+            {
+                add_err(err, maxerr, nerr, "%s=%s: not 1..%d BUS:ADDR", k, v, FAND_MAX_CPU_FAN);
+                return;
+            }
+            n++;
+            p += r;
+        }
+        if (!n)
+        {
+            add_err(err, maxerr, nerr, "%s=%s: not 1..%d BUS:ADDR", k, v, FAND_MAX_CPU_FAN);
+            return;
+        }
+        memcpy(c->cpu_fan, a, sizeof(a[0]) * n);
+        c->ncpu_fan = n;
+        return;
+    }
+    if (!strcmp(k, "BOARD_FAN") || !strcmp(k, "IOHUB"))
     {
         int r = parse_dev(v, &d);
         if (!strcmp(k, "IOHUB") && !strcasecmp(v, "none")) c->iohub.bus = -1;
         else if (r < 0 || v[r]) add_err(err, maxerr, nerr, "%s=%s: not BUS:ADDR", k, v);
-        else if (k[0] == 'C') c->cpu_fan = d;
         else if (k[0] == 'B') c->board_fan = d;
         else c->iohub = d;
         return;
@@ -753,9 +789,10 @@ static void setup_outputs(struct fand *f)
 {
     const struct config *c = &f->c;
     struct zone *z = &f->z[Z_CPU];
-    z->nout = 1;
-    z->out[0] = (struct output){ .kind = OUT_LM96163, .a = c->cpu_fan, .has_tach = c->cpu_tach, .rpm = NAN, .rpm_last = NAN,
-                                 .min_duty = c->cpu_fan_min, .max_duty = c->cpu_fan_max, .duty = 100 };
+    z->nout = c->ncpu_fan;
+    for (int i = 0; i < c->ncpu_fan; i++)
+        z->out[i] = (struct output){ .kind = OUT_LM96163, .a = c->cpu_fan[i], .has_tach = c->cpu_tach && !i, .rpm = NAN,
+                                     .rpm_last = NAN, .min_duty = c->cpu_fan_min, .max_duty = c->cpu_fan_max, .duty = 100 };
     z = &f->z[Z_BOARD];
     z->nout = 1 + c->ncase;
     z->out[0] = (struct output){ .kind = OUT_LM96163, .a = c->board_fan, .rpm = NAN, .rpm_last = NAN, .min_duty = c->floor,
@@ -1062,6 +1099,10 @@ static int guard_regs_lm96163(const struct fand *f, const struct output *o, stru
     g[n++] = (struct greg){ 0x4d, 0x4d, (uint8_t)f->c.pwm_freq, 0x1f, 1, "PWM frequency" };
     g[n++] = (struct greg){ 0x11, 0x11, 0x00, 0xff, 1, "remote offset" };
     g[n++] = (struct greg){ 0x12, 0x12, 0x00, 0xe0, 1, "remote offset, low" };
+    /* the config and limits as dumped on the 1E8CB-uATX; another board's
+     * platform sets them its own way (the 4E8CB-MSWTX: 0x03 0x80, the ALERT
+     * pin as ALERT): left alone with LM96163_GUARD=pwm */
+    if (!f->c.lm_guard_all) return n;
     g[n++] = (struct greg){ 0x03, 0x09, 0x06, 0xff, 0, "config" };
     g[n++] = (struct greg){ 0x04, 0x0a, 0x08, 0x0f, 0, "conversion rate" };
     g[n++] = (struct greg){ 0x05, 0x0b, 0x46, 0xff, 0, "local high limit" };
@@ -1587,11 +1628,14 @@ static int ident3(int kind, int b, int a)
 int fand_failsafe(const struct config *c)
 {
     int bad = 0;
-    struct devaddr lm[2] = { c->cpu_fan, c->board_fan };
+    struct devaddr lm[FAND_MAX_CPU_FAN + 1];
+    int nlm = 0;
+    for (int i = 0; i < c->ncpu_fan; i++) lm[nlm++] = c->cpu_fan[i];
+    lm[nlm++] = c->board_fan;
     int64_t end = hw_now_ms() + FAILSAFE_MS;
     s_fs_hard_end = hw_now_ms() + FAILSAFE_HARD_MS;
-    int chips = 2 + c->ncase;
-    for (int i = 0; i < 2; i++)
+    int chips = nlm + c->ncase;
+    for (int i = 0; i < nlm; i++)
     {
         int b = lm[i].bus, a = lm[i].addr;
         fs_next_chip(end, chips--);
@@ -1658,7 +1702,8 @@ int fand_failsafe(const struct config *c)
 int fand_probe(const struct config *c)
 {
     uint8_t b[2];
-    if (hw_rd_byte(c->cpu_fan.bus, c->cpu_fan.addr, 0xfe) >= 0) return 1;
+    for (int i = 0; i < c->ncpu_fan; i++)
+        if (hw_rd_byte(c->cpu_fan[i].bus, c->cpu_fan[i].addr, 0xfe) >= 0) return 1;
     if (hw_rd_byte(c->board_fan.bus, c->board_fan.addr, 0xfe) >= 0) return 1;
     return c->npcs && !hw_rd_plain2(c->pcs_bus, c->pcs[0], b);
 }

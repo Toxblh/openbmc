@@ -1,0 +1,15 @@
+#!/bin/sh
+# reimu-wdt2-off (reimu-wdt2-off.service, early in the boot): WDT2 stopped
+# if U-Boot armed it. Some boards' U-Boot does (the 4E8CB-MSWTX: control
+# 0x13, 30 s) and their stock kernel feeds it; ours keeps WDT2 disabled in
+# its device tree (its second-flash boot bit) and only systemd feeds WDT1,
+# so the BMC was reset every 30 s (REGRESSIONS 151). Until this runs WDT2
+# guards the boot: a hang before it resets the BMC, and U-Boot's A/B
+# counter takes it from there. AST2500 only; the enable bit alone.
+REG=0x1e78502c
+grep -qx AST2500 /sys/devices/soc0/family 2>/dev/null || exit 0
+v=$(devmem $REG 32 2>/dev/null) || exit 0
+[ $((v & 1)) = 0 ] && exit 0
+devmem $REG 32 $((v & ~1))
+echo "<5>reimu: WDT2 armed by U-Boot (control 0x$(printf %08x $((v)))): stopped, now 0x$(printf %08x $(($(devmem $REG 32))))" > /dev/kmsg
+exit 0

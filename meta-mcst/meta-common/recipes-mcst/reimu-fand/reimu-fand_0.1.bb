@@ -21,6 +21,8 @@ SRC_URI = " \
             file://fand.h \
             file://reimu-fand.service \
             file://reimu-fand.conf \
+            file://reimu-fand-board \
+            file://boards/4e8sv-mswtx_448.conf \
             file://xyz.openbmc_project.Reimu.Fans.conf \
           "
 
@@ -32,7 +34,11 @@ do_install() {
   install -m 644 reimu-fand.service ${D}${systemd_system_unitdir}
   install -m 644 reimu-fand.conf ${D}${sysconfdir}
   install -m 644 xyz.openbmc_project.Reimu.Fans.conf ${D}${sysconfdir}/dbus-1/system.d
+  install -d ${D}/usr/libexec ${D}/usr/share/reimu-fand/boards
+  install -m 755 reimu-fand-board ${D}/usr/libexec
+  install -m 644 boards/*.conf ${D}/usr/share/reimu-fand/boards
 }
 
-FILES_${PN} = "/usr/sbin ${systemd_system_unitdir} ${sysconfdir}"
+FILES_${PN} = "/usr/sbin /usr/libexec /usr/share/reimu-fand ${systemd_system_unitdir} ${sysconfdir}"
 CONFFILES_${PN} = "${sysconfdir}/reimu-fand.conf"
+RDEPENDS_${PN} += "dtc"

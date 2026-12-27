@@ -1,0 +1,13 @@
+[Unit]
+Description=Stop WDT2 if U-Boot armed it (nothing feeds it here)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/reimu-wdt2-off
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

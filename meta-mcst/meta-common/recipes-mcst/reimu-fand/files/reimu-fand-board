@@ -1,0 +1,30 @@
+#!/bin/sh
+# reimu-fand-board (reimu-fand.service ExecStartPre, ExecReload): the board's
+# fan profile linked to /run/reimu-fand/board.conf, which reimu-fand reads
+# before /etc/reimu-fand.conf. The board: the first compatible of the
+# platform's device tree (reimu-fru's, or the copy it keeps), else the FRU
+# product name. No profile: REIMU-5564's built-in defaults (1E8CB-uATX).
+dir=${REIMU_FAND_BOARDS:-/usr/share/reimu-fand/boards}
+out=${REIMU_FAND_BOARD:-/run/reimu-fand/board.conf}
+mkdir -p "$(dirname "$out")"
+board=
+for dtb in /var/volatile/motherboard_devtree.dtb /var/lib/reimu-fru/motherboard_devtree.dtb; do
+    [ -s $dtb ] || continue
+    board=$(fdtget -t s $dtb / compatible 2>/dev/null | cut -d' ' -f1)
+    [ -n "$board" ] && break
+done
+if [ -z "$board" ]; then
+    p=$(sed -n 's:.*<product_name>\(.*\)</product_name>.*:\1:p' /var/volatile/motherboard_info.xml /var/lib/reimu-pns/fru.xml 2>/dev/null | head -n1)
+    case $p in
+        4E8CB-MSWTX*) board=mcst,4e8sv-mswtx_448 ;;
+    esac
+fi
+f=$dir/${board#*,}.conf   # mcst,4e8sv-mswtx_448 -> 4e8sv-mswtx_448.conf
+if [ -n "$board" ] && [ -f "$f" ]; then
+    [ "$(readlink "$out" 2>/dev/null)" = "$f" ] || ln -sf "$f" "$out"
+    echo "fan profile: $board"
+else
+    rm -f "$out"
+    echo "fan profile: none for '${board:-unknown board}' (the 1E8CB-uATX defaults)"
+fi
+exit 0

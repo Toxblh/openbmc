@@ -10,9 +10,10 @@
 #include <stdint.h>
 
 #define FAND_MAX_POINTS 8
-#define FAND_MAX_SENS   8
+#define FAND_MAX_SENS   16 /* the 4E8CB-MSWTX: 3 PCS sensors of each of 4 CPUs */
 #define FAND_MAX_CASE   2
-#define FAND_MAX_OUT    (1 + FAND_MAX_CASE)
+#define FAND_MAX_CPU_FAN 4 /* one fan chip per CPU (4E8CB-MSWTX) */
+#define FAND_MAX_OUT    (FAND_MAX_CPU_FAN > 1 + FAND_MAX_CASE ? FAND_MAX_CPU_FAN : 1 + FAND_MAX_CASE)
 #define FAND_MAX_ERR    12
 /* Турбо: every fan at full scale for 1..FAND_TURBO_MAX_MIN minutes, or
  * FAND_TURBO_UNTIL_OFF (= until turned off, at most FAND_TURBO_MAX_MIN) */
@@ -66,11 +67,14 @@ struct config
     int host_probe;   /* host state Off/unknown: probe the platform devices */
     int pwm_freq;     /* LM96163 0x4D, pinned: a value read from a chip can be corruption */
     int pwm_fast;     /* LM96163 0x4A bit 3 clear (the 360 kHz clock) */
+    int lm_guard_all; /* LM96163: its config and limits guarded too (the 1E8CB-uATX's image); 0: the PWM ones only */
     int guard_ms;     /* the whole setup of the chips checked this often */
     int guard_corrupt_regs; /* this many setup registers wrong at once: corruption */
     int pcs_bus, npcs, pcs[FAND_MAX_SENS];
     int vrm_bus, nvrm, vrm[FAND_MAX_SENS];
-    struct devaddr cpu_fan, board_fan, iohub;
+    int ncpu_fan; /* the CPU zone's fan chips: the first one's tachometer is checked */
+    struct devaddr cpu_fan[FAND_MAX_CPU_FAN];
+    struct devaddr board_fan, iohub;
     char gpu_file[128]; /* the GPU temperature (m°C) from the host, "" = none */
     int ncase;
     struct devaddr case_fan[FAND_MAX_CASE];
@@ -233,7 +237,7 @@ int mode_by_name(const char *s);
 /* What reimu-fand read, for the others (D-Bus Readings: reimu-hwmon publishes
  * it), so that no one else reads its chips: each input of them, only while it
  * controls them (PH_RUN) */
-#define FAND_MAX_READINGS 40
+#define FAND_MAX_READINGS 64
 struct fand_reading
 {
     char dev[12];  /* "6-004c" */

@@ -936,6 +936,8 @@ FAND_MUTANTS = [
      "", "bug 138: the EMC2305 drive written and read back every poll (half the shared bus's traffic)"),
     ("35n", "fand.c", "    if (f->phase != PH_RUN) return 0;\n    for (int g = 0; g < NGROUPS; g++)\n    {\n        if (g == G_GPU) continue;",
      "    return 0;\n    for (int g = 0; g < NGROUPS; g++)\n    {\n        if (g == G_GPU) continue;", "bug 139: nothing of what reimu-fand reads handed over (others read its chips again)"),
+    ("35o", "fand.c", "    z->nout = c->ncpu_fan;\n", "    z->nout = 1;\n", "bug 153: only the first CPU fan driven (the 4E8CB-MSWTX has one per CPU)"),
+    ("35p", "fand.c", "    if (!f->c.lm_guard_all) return n;\n", "", "bug 153: LM96163_GUARD=pwm ignored: the 4E8CB-MSWTX's own chip setup overwritten with the 1E8CB-uATX's"),
 ]
 
 

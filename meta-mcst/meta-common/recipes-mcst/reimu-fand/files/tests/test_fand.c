@@ -437,7 +437,7 @@ static void t_config(void)
     CHECK(n == 0 && !c.use[Z_BOARD][G_VRM] && c.ncase == 0 && c.nvrm == 0 && c.iohub.bus < 0, "none (%d %s)", n, n ? err[0] : "");
     cfg_defaults(&c);
     n = cfg_parse(&c, "PCS_ADDRS=none\nCPU_FAN=6:0x99\nCASE_FANS=2:0x2c 2:0x2e 2:0x2f\nPCS_ADDRS=0x20 0x21\n", err, FAND_MAX_ERR);
-    CHECK(n == 3 && c.npcs == 2 && c.cpu_fan.addr == 0x4c && c.ncase == 2, "addresses (%d)", n);
+    CHECK(n == 3 && c.npcs == 2 && c.ncpu_fan == 1 && c.cpu_fan[0].addr == 0x4c && c.ncase == 2, "addresses (%d)", n);
     cfg_defaults(&c);
     n = cfg_parse(&c, "POLL_MS=3000\nSTALE_SEC=2\n", err, FAND_MAX_ERR);
     CHECK(n == 1 && c.stale_ms == 6000, "STALE_SEC at least 2 polls (%d)", c.stale_ms);
@@ -1915,6 +1915,86 @@ static void run_model(struct fand *f, double sec, double eq0, double *tmin, doub
     }
 }
 
+/* the 4E8CB-MSWTX: one LM96163 per CPU (BMC buses 4, 6, 8, 13), no tachometer
+ * wired to them, the PCS of all four CPUs as the input; the CPU zone drives
+ * them all. Only config text and chip registers: it builds on the old code */
+static void lm_cpu_board(void)
+{
+    board();
+    lm96163(4, 30);
+    lm96163(8, 30);
+    lm96163(13, 30);
+    for (int b = 4; b <= 13; b += b == 8 ? 5 : 2) setreg(b, 0x4c, 0x46, 0xff), setreg(b, 0x4c, 0x47, 0xff); /* no fan pulses */
+    uint8_t z[256] = { 0 };
+    for (int cpu = 1; cpu < 4; cpu++)
+        for (int k = 0; k < 7; k++)
+        {
+            mkdev(5, 0x20 + 0x10 * cpu + k, z);
+            pcs_temp(0x20 + 0x10 * cpu + k, 50);
+        }
+    hw_reset();
+}
+
+static void t_multi_cpu(void)
+{
+    static const char conf[] = "CPU_FAN=\"4:0x4c 6:0x4c 8:0x4c 13:0x4c\"\nCPU_FAN_TACH=no\n"
+                               "PCS_ADDRS=\"0x20 0x22 0x26 0x30 0x32 0x36 0x40 0x42 0x46 0x50 0x52 0x56\"\n"
+                               "VRM_ADDRS=none\nLM96163_PWM_FREQ=23\nLM96163_PWM_CLOCK=fast\nLM96163_GUARD=pwm\n";
+    static const int bus[4] = { 4, 6, 8, 13 };
+    struct config c = cfg_test();
+    char err[FAND_MAX_ERR][128];
+    int n = cfg_parse(&c, conf, err, FAND_MAX_ERR);
+    CHECK(n == 0, "the 4E8CB-MSWTX's profile parses (%d errors: %s)", n, n ? err[0] : "");
+    struct fand f;
+    lm_cpu_board();
+    /* as the 4E8CB-MSWTX's platform leaves them: the fast clock, the ALERT pin */
+    for (int i = 0; i < 4; i++) setreg(bus[i], 0x4c, 0x4a, 0x20), setreg(bus[i], 0x4c, 0x03, 0x80), setreg(bus[i], 0x4c, 0x05, 0x55);
+    T = 1000000;
+    fand_init(&f, &c, T);
+    f.on_since_hint = T - 100000;
+    run(&f, 60, HOST_ON);
+    int same = 1, first = reg(4, 0x4c, 0x4c);
+    for (int i = 0; i < 4; i++) same &= reg(bus[i], 0x4c, 0x4c) == first;
+    CHECK(same && first > 0 && first < FULL(4), "all four CPU fans driven alike, below full (%d %d %d %d of %d)", reg(4, 0x4c, 0x4c),
+          reg(6, 0x4c, 0x4c), reg(8, 0x4c, 0x4c), reg(13, 0x4c, 0x4c), FULL(4));
+    CHECK(!fand_alarm(&f), "no tachometer alarm: none is wired (CPU_FAN_TACH=no)");
+    int kept = 1;
+    for (int i = 0; i < 4; i++)
+        kept &= reg(bus[i], 0x4c, 0x03) == 0x80 && reg(bus[i], 0x4c, 0x05) == 0x55 && !(reg(bus[i], 0x4c, 0x4a) & 0x08) &&
+                reg(bus[i], 0x4c, 0x4d) == 23;
+    CHECK(kept && !f.corruptions, "LM96163_GUARD=pwm: the platform's config and limits kept, the fast clock, PWM_FREQ 23, no corruption event (%d)",
+          f.corruptions);
+    /* CPU 3 alone hot: the zone goes up, every CPU fan with it */
+    for (int k = 0; k < 7; k++) pcs_temp(0x50 + k, 80);
+    run(&f, 30, HOST_ON);
+    same = 1;
+    for (int i = 0; i < 4; i++) same &= reg(bus[i], 0x4c, 0x4c) == FULL(bus[i]);
+    CHECK(same, "CPU 3 at 80 C: every CPU fan at full (%d %d %d %d)", reg(4, 0x4c, 0x4c), reg(6, 0x4c, 0x4c), reg(8, 0x4c, 0x4c),
+          reg(13, 0x4c, 0x4c));
+    for (int k = 0; k < 7; k++) pcs_temp(0x50 + k, 50);
+    run(&f, 200, HOST_ON);
+    CHECK(reg(13, 0x4c, 0x4c) < FULL(13), "cooled down: down again (%d)", reg(13, 0x4c, 0x4c));
+    /* one of them gone: every fan full, the alarm */
+    hide(13, 0x4c, 1);
+    run(&f, 10, HOST_ON);
+    CHECK(fand_alarm(&f) && reg(4, 0x4c, 0x4c) == FULL(4) && reg(2, 0x4c, 0x4c) == FULL(2), "CPU 3's fan chip gone: alarm, all full");
+    hide(13, 0x4c, 0);
+    /* the fail-safe: every CPU fan */
+    for (int i = 0; i < 4; i++) setreg(bus[i], 0x4c, 0x4c, 0);
+    fand_failsafe(&c);
+    same = 1;
+    for (int i = 0; i < 4; i++) same &= reg(bus[i], 0x4c, 0x4c) == FULL(bus[i]);
+    CHECK(same, "fail-safe: all four at full (%d %d %d %d)", reg(4, 0x4c, 0x4c), reg(6, 0x4c, 0x4c), reg(8, 0x4c, 0x4c), reg(13, 0x4c, 0x4c));
+    /* the platform powered: any CPU fan chip answering is enough */
+    hide(6, 0x4c, 1);
+    hide(2, 0x4c, 1);
+    CHECK(fand_probe(&c), "probe: the other CPU fan chips answer");
+    hide(6, 0x4c, 0);
+    hide(2, 0x4c, 0);
+    struct config c5 = cfg_test();
+    CHECK(cfg_parse(&c5, "CPU_FAN=\"4:0x4c 5:0x4c 6:0x4c 8:0x4c 13:0x4c\"\n", err, FAND_MAX_ERR) == 1, "five CPU fans: refused");
+}
+
 static void t_target(void)
 {
     struct config c;
@@ -1995,7 +2075,7 @@ int main(void)
         { "failsafe_inputs", t_failsafe_inputs }, { "outputs", t_outputs }, { "tach", t_tach }, { "manual", t_manual },
         { "reload", t_reload }, { "json", t_json }, { "fan_model", t_fan_model }, { "fan_range", t_fan_range },
         { "tach_mode", t_tach_mode }, { "floor_full", t_floor_full }, { "turbo", t_turbo }, { "gpu", t_gpu }, { "guard", t_guard },
-        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target },
+        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target }, { "multi_cpu", t_multi_cpu },
     };
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
     {

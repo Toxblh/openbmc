@@ -56,6 +56,8 @@
  *   reimu-fand --no-dbus       the daemon without D-Bus (tests): host power
  *                              from the file $REIMU_FAND_HOST (on/off), or
  *                              by probing
+ * REIMU_FAND_BOARD: the board's profile, read first (default
+ *   /run/reimu-fand/board.conf: reimu-fand-board links it),
  * REIMU_FAND_CONF: config file (default /etc/reimu-fand.conf),
  * REIMU_FAND_RUN: state directory (default /run/reimu-fand),
  * REIMU_FAND_FAKE: fake hardware, see fand.h.
@@ -92,6 +94,8 @@
 
 static struct fand F;
 static const char *s_conf = "/etc/reimu-fand.conf";
+/* the board's profile (reimu-fand-board links it), read before s_conf */
+static const char *s_board = "/run/reimu-fand/board.conf";
 static char s_runfile[256], s_turbofile[256];
 static int64_t s_saved_turbo = -1;
 static sd_bus *s_bus;
@@ -125,8 +129,14 @@ static void load_config(int initial)
     struct config c;
     char err[FAND_MAX_ERR][128];
     cfg_defaults(&c);
-    int n = cfg_load(&c, s_conf, err, FAND_MAX_ERR);
-    for (int i = 0; i < n && i < FAND_MAX_ERR; i++) fand_log(4, "%s: %s", s_conf, err[i]);
+    int n = cfg_load(&c, s_board, err, FAND_MAX_ERR);
+    for (int i = 0; i < n && i < FAND_MAX_ERR; i++) fand_log(4, "%s: %s", s_board, err[i]);
+    if (n < FAND_MAX_ERR)
+    {
+        int m = cfg_load(&c, s_conf, err + n, FAND_MAX_ERR - n);
+        for (int i = n; i < n + m && i < FAND_MAX_ERR; i++) fand_log(4, "%s: %s", s_conf, err[i]);
+        n += m;
+    }
     if (initial) fand_init(&F, &c, now_ms());
     else fand_reconfig(&F, &c);
     F.nerr = n < FAND_MAX_ERR ? n : FAND_MAX_ERR;
@@ -732,8 +742,16 @@ static int check_config(const char *file)
     struct config c;
     char err[FAND_MAX_ERR][128], s[160];
     cfg_defaults(&c);
-    int n = cfg_load(&c, file, err, FAND_MAX_ERR);
-    for (int i = 0; i < n && i < FAND_MAX_ERR; i++) printf("error: %s\n", err[i]);
+    int n = 0;
+    if (!strcmp(file, s_conf)) /* the daemon's own view: the board's profile under it */
+    {
+        n = cfg_load(&c, s_board, err, FAND_MAX_ERR);
+        for (int i = 0; i < n && i < FAND_MAX_ERR; i++) printf("error: %s: %s\n", s_board, err[i]);
+        if (access(s_board, R_OK) == 0) printf("board profile: %s\n", s_board);
+    }
+    int m = cfg_load(&c, file, err, FAND_MAX_ERR);
+    for (int i = 0; i < m && i < FAND_MAX_ERR; i++) printf("error: %s\n", err[i]);
+    n += m;
     printf("FLOOR=%g HYSTERESIS=%g SLEW_UP=%g SLEW_DOWN=%g POLL_MS=%d STALE_SEC=%g SETTLE_SEC=%g START_FULL_SEC=%g\n", c.floor,
            c.hyst, c.slew_up, c.slew_down, c.poll_ms, c.stale_ms / 1000.0, c.settle_ms / 1000.0, c.start_full_ms / 1000.0);
     printf("MANUAL_TIMEOUT_SEC=%g CPU_FAN_TACH=%s TACH_MODE=%s TACH_MIN_RPM=%g TACH_ALARM_SEC=%g TACH_VERIFY_SEC=%g\n",
@@ -743,6 +761,11 @@ static int check_config(const char *file)
     printf("TACH_VALID_DUTY=%g TACH_VALID_DUTY_OTHER=%g\n", c.tach_valid_duty, c.tach_valid_duty_other);
     printf("LM96163_PWM_FREQ=0x%02x LM96163_PWM_CLOCK=%s GUARD_SEC=%g GUARD_CORRUPT_REGS=%d\n", c.pwm_freq, c.pwm_fast ? "fast" : "slow",
            c.guard_ms / 1000.0, c.guard_corrupt_regs);
+    printf("LM96163_GUARD=%s CPU_FAN=\"", c.lm_guard_all ? "all" : "pwm");
+    for (int i = 0; i < c.ncpu_fan; i++) printf("%s%d:0x%02x", i ? " " : "", c.cpu_fan[i].bus, c.cpu_fan[i].addr);
+    printf("\" PCS_BUS=%d PCS_ADDRS=\"", c.pcs_bus);
+    for (int i = 0; i < c.npcs; i++) printf("%s0x%02x", i ? " " : "", c.pcs[i]);
+    printf("\"\n");
     printf("CPU_FAN_MIN_DUTY=%g CPU_FAN_MAX_DUTY=%g BOARD_FAN_MAX_DUTY=%g CASE_FAN_MAX_DUTY=%g EMC_WATCHDOG=%s HOST_PROBE=%s\n",
            c.cpu_fan_min, c.cpu_fan_max, c.board_fan_max, c.case_fan_max, c.emc_watchdog ? "yes" : "no",
            c.host_probe ? "yes" : "no");
@@ -761,11 +784,14 @@ int main(int argc, char **argv)
 {
     const char *cf = getenv("REIMU_FAND_CONF");
     if (cf && *cf) s_conf = cf;
+    const char *bf = getenv("REIMU_FAND_BOARD");
+    if (bf && *bf) s_board = bf;
     if (argc == 2 && !strcmp(argv[1], "--failsafe"))
     {
         struct config c;
         char err[FAND_MAX_ERR][128];
         cfg_defaults(&c);
+        cfg_load(&c, s_board, err, FAND_MAX_ERR); /* every fan chip of this board */
         cfg_load(&c, s_conf, err, FAND_MAX_ERR);
         if (fand_failsafe(&c)) fand_log(3, "fans NOT all confirmed at 100%%");
         else fand_log(5, "fans set to 100%%");
