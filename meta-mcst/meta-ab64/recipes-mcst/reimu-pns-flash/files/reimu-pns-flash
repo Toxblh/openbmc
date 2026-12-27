@@ -53,6 +53,9 @@
 #                                        made before it was recorded (every
 #                                        job does it too)
 #   reimu-pns-flash disconnect           give the flash back to the host
+#   reimu-pns-flash chip-reset           the chip as the host's boot loader
+#                                        reads it (3-byte addressing): done by
+#                                        every switch back to the host
 #
 # Image layout (unified-boot 2.x, seen in release-2.30.13.1-E8C2 and
 # main f4c822e9): the boot loader at 0x0 (header 12 50 00 00 20 00 00 c0,
@@ -143,6 +146,33 @@ die() {
 gpio_loaded=
 gpio() { [ -n "$gpio_loaded" ] || { . /libexec/gpio-funcs; gpio_loaded=1; }; }
 
+# The chip as the processor's boot loader reads it: 3-byte addressing. Linux's
+# spi-nor puts a chip over 16 MiB (n25q512, n25q00) into 4-byte addressing and
+# leaves it so when the flash goes back to the host; the E8C2 then reads
+# garbage at its first instruction (4E8CB-MSWTX, REGRESSIONS 152: no PNS
+# output, no VGA, no USB, the CPUs running hot; only a power cycle of the
+# chip helped). Exit 4-byte addressing (0xE9) and a software reset (0x66,
+# 0x99), in the SPI1 controller's user mode, single I/O (its data lines
+# bits 28-29 would be dual from the read setting), AST2500 only; the
+# controller's registers as they were. A chip that doesn't know a command
+# ignores it. REIMU_PNS_CHIPRESET=off: not done.
+chip_reset() {
+    [ "${REIMU_PNS_CHIPRESET:-on}" = off ] && return 0
+    [ -n "${REIMU_PNS_SWITCH:-}" ] && return 0
+    grep -qx AST2500 /sys/devices/soc0/family 2>/dev/null || return 0
+    local cfg=0x1e630000 ctl=0x1e630010 win=0x30000000 c o u b
+    c=$(devmem $cfg 32) && o=$(devmem $ctl 32) || { log "chip reset: can't read the SPI1 controller"; return 1; }
+    u=$(( (o & ~0x30000007) | 3 ))
+    devmem $cfg 32 $(( c | 0x10000 ))
+    for b in 0xe9 0x66 0x99; do
+        devmem $ctl 32 $(( u | 4 )); devmem $ctl 32 $u
+        devmem $win 8 $b
+        devmem $ctl 32 $(( u | 4 ))
+    done
+    devmem $ctl 32 $o; devmem $cfg 32 $c
+    log "PNS flash chip: 4-byte addressing off, reset (for the host's boot loader)"
+}
+
 # the switch: 1 = the flash is the BMC's, 0 = the host's; read back.
 # (Not gpiowrite: its helpers end with a bare "return", which in an EXIT
 # trap returns the status the shell is exiting with.)
@@ -156,6 +186,8 @@ switch() {
     n=$(gpio2num $GPIO_SPI_CONNECT) || return 1
     g=/sys/class/gpio/gpio$n
     [ -d $g ] || echo $n > /sys/class/gpio/export 2>/dev/null
+    # back to the host from the BMC: the chip as its boot loader reads it
+    [ $1 = 0 ] && [ "$(cat $g/value 2>/dev/null)" = 1 ] && chip_reset
     echo out > $g/direction 2>/dev/null
     echo $1 > $g/value 2>/dev/null
     [ "$(cat $g/value 2>/dev/null)" = $1 ]
@@ -997,6 +1029,7 @@ case ${1:-} in
     status) do_status ;;
     describe) describe_backups; say "Резервные копии описаны" ;;
     disconnect) do_disconnect ;;
+    chip-reset) chip_reset ;;
     with-chip) shift; do_with_chip "$@" ;;
     *) sed -n '2,/^set -u/{/^set -u/d;s/^# \{0,1\}//;p}' "$0"; exit 2 ;;
 esac

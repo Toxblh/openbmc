@@ -65,6 +65,14 @@ starts from a fresh copy of ab.mtd. Tests (all by default):
               password; when nobody gets in, it reboots into the stock one
   remote-install  the install on that BMC: the address and the password are
               still its own from the flash
+  pnsaddr     the PNS flash (n25q512ax3 on spi1, as the boards' Micron chips)
+              in 3-byte addressing whenever it is the host's again: after the
+              RAM firmware's boot (reimu-fru reads the device tree with the
+              platform off) and after a reimu-pns-flash job (REGRESSIONS 152).
+              PNS_SCRIPT=FILE: that reimu-pns-flash bind-mounted over the image's
+  wdt2boot    U-Boot arms WDT2 before booting slot A (control 0x13, 30 s, as
+              the 4E8CB-MSWTX's U-Boot does): the system stops it early and
+              keeps running (REGRESSIONS 151). ab.mtd, else remote-install.mtd
 """
 import base64, hashlib, json, os, re, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -143,8 +151,8 @@ def damage(img, part, at=0x40000, n=4096):
 
 # ------------------------------------------------------------------ QEMU
 class Bmc:
-    def __init__(self, name, img):
-        self.name, self.img = name, img
+    def __init__(self, name, img, pns=None):
+        self.name, self.img, self.pns = name, img, pns
         self.log = os.path.join(W, name + ".log")
         self.p = None
 
@@ -154,8 +162,9 @@ class Bmc:
                 os.remove(f)
         os.makedirs(RQ, exist_ok=True)
         self.p = subprocess.Popen(
-            ["qemu-system-arm", "-M", "ast2500-evb,fmc-model=mx66l51235f", "-m", "512",
-             "-nographic", "-drive", "file=%s,if=mtd,format=raw" % self.img,
+            ["qemu-system-arm", "-M", "ast2500-evb,fmc-model=mx66l51235f" + (",spi-model=n25q512ax3" if self.pns else ""), "-m", "512",
+             "-nographic", "-drive", "file=%s,if=mtd,format=raw" % self.img]
+            + (["-drive", "file=%s,if=mtd,format=raw" % self.pns] if self.pns else []) + [
              "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:443" % (SSH, webfwd.inner(HTTPS))
              + (",hostfwd=udp:127.0.0.1:%d-:623" % IPMI if IPMI else "") + NETDEV_EXTRA,
              "-net", "nic,netdev=n0,macaddr=98:a7:b0:00:00:01",
@@ -900,6 +909,94 @@ def t_stock():
         b.stop()
 
 
+def stock_flash(name):
+    parts = [("u-boot.bin", 0), ("u-boot-env.bin", 0xe0000), ("kernel.bin", 0x100000),
+             ("rofs.bin", 0x680000), ("rwfs.bin", 0x3000000)]
+    img = os.path.join(W, name + ".mtd")
+    flash = bytearray(b"\xff" * 0x4000000)
+    for f, off in parts:
+        d = open(os.path.join(STOCK, f), "rb").read()
+        flash[off:off + len(d)] = d
+    open(img, "wb").write(flash)
+    return img
+
+
+# the PNS flash's flag status (Micron 0x70) read in the SPI1 controller's user
+# mode, single I/O, the controller's registers put back; bit 0: 4-byte addressing
+FSR_SH = r"""c=$(devmem 0x1e630000 32); o=$(devmem 0x1e630010 32); u=$(( (o & ~0x30000007) | 3 ))
+devmem 0x1e630000 32 $(( c | 0x10000 )); devmem 0x1e630010 32 $(( u | 4 )); devmem 0x1e630010 32 $u
+devmem 0x30000000 8 0x70; f=$(devmem 0x30000000 8); devmem 0x1e630010 32 $(( u | 4 ))
+devmem 0x1e630010 32 $o; devmem 0x1e630000 32 $c; echo $f"""
+
+
+def t_pnsaddr():
+    pns_src = next((p for p in (os.path.join(W, "pns.bin"), os.path.expanduser("~/git/new-reimu/work/fixtures/pns.bin"))
+                    if os.path.exists(p)), None)
+    if not pns_src:
+        check(False, "pns.bin fixture")
+        return
+    pns = os.path.join(W, "pnsaddr-pns.bin")
+    shutil.copyfile(pns_src, pns)
+    kx = os.path.join(W, "reimu-ab-kexec.tar")
+    b = Bmc("pnsaddr", stock_flash("pnsaddr"), pns=pns).start()
+
+    def fsr():
+        f = b.out(FSR_SH).strip()
+        try:
+            return int(f, 16)
+        except ValueError:
+            return None
+    try:
+        check(b.wait_ssh(500), "stock firmware up")
+        env = dict(os.environ, SSHPASS="0penBmc")
+        r = subprocess.run([os.path.join(TOOLS, "reimu-ab-from-stock"), "test", "127.0.0.1:%d" % SSH, kx],
+                           env=env, capture_output=True, text=True, timeout=1500)
+        print("    " + (r.stdout + r.stderr).strip()[-300:].replace("\n", "\n    "))
+        check(r.returncode == 0 and b.wait_ssh(300), "the RAM firmware up (the platform off)")
+        if os.environ.get("PNS_SCRIPT"):
+            check(b.scp(os.environ["PNS_SCRIPT"], "/tmp/reimu-pns-flash.new"), "the new reimu-pns-flash copied")
+            b.ssh("chmod +x /tmp/reimu-pns-flash.new; mount --bind /tmp/reimu-pns-flash.new /usr/sbin/reimu-pns-flash")
+            # the boot's read was the image's script: once more with this one
+            b.ssh("reimu-pns-flash with-chip true", timeout=120)
+        j = b.out("journalctl -b -o cat -u mcst-fruid | grep -c 'read from the PNS flash'").strip()
+        check(j == "1" or os.environ.get("PNS_SCRIPT"), "reimu-fru read the device tree at boot (%s)" % j)
+        f = fsr()
+        check(f is not None and not f & 1, "after the boot's read: the chip in 3-byte addressing (flag status %s)" % f)
+        r = b.ssh("reimu-pns-flash read /tmp/pns-copy.bin", timeout=600)
+        check(r.returncode == 0, "a read job (%s)" % (r.stdout + r.stderr).strip()[-120:])
+        f = fsr()
+        check(f is not None and not f & 1, "after a read job: 3-byte addressing (flag status %s)" % f)
+        b.ssh("reimu-pns-flash with-chip true", timeout=120)
+        f = fsr()
+        check(f is not None and not f & 1, "after with-chip: 3-byte addressing (flag status %s)" % f)
+        jedec = b.out("reimu-pns-flash status | grep -o '\"jedec\":\"[^\"]*\"'").strip()
+        print("    chip: %s" % jedec)
+    finally:
+        b.stop()
+
+
+def t_wdt2boot():
+    src = "ab.mtd" if os.path.exists(os.path.join(W, "ab.mtd")) else "remote-install.mtd"
+    if not os.path.exists(os.path.join(W, src)):
+        check(False, "an A/B image (ab.mtd or remote-install.mtd)")
+        return
+    img = fresh("wdt2boot", src)
+    boot = env_of(img).get("bootcmd", "")
+    set_env(img, bootcmd="mw.l 1e785024 1c9c380; mw.l 1e785028 4755; mw.l 1e78502c 13; " + boot)
+    b = Bmc("wdt2boot", img).start()
+    try:
+        check(b.wait_ssh(500), "up")
+        up = float(b.out("cut -d' ' -f1 /proc/uptime") or 0)
+        time.sleep(max(0, 100 - up))
+        up = float(b.out("cut -d' ' -f1 /proc/uptime") or 0)
+        check(b.boots() == 1 and up >= 90, "still the first boot after 90 s (%d boots, up %d s)" % (b.boots(), up))
+        w = b.out("devmem 0x1e78502c 32").strip()
+        check(w and not int(w, 16) & 1, "WDT2 stopped (control %s)" % w)
+        check("WDT2 armed by U-Boot" in b.out("dmesg"), "said so in the kernel log")
+    finally:
+        b.stop()
+
+
 def t_remote(install=False):
     parts = [("u-boot.bin", 0), ("u-boot-env.bin", 0xe0000), ("kernel.bin", 0x100000),
              ("rofs.bin", 0x680000), ("rwfs.bin", 0x3000000)]
@@ -1412,7 +1509,7 @@ def t_solcut():
 TESTS = [("boot", t_boot), ("memory", t_memory), ("regress", t_regress), ("update", t_update), ("ota", t_ota), ("settings", t_settings),
          ("badkernel", t_badkernel), ("badrofs", t_badrofs), ("hang", t_hang), ("ubdelay", t_ubdelay), ("fallback", t_fallback),
          ("fallcut", t_fallcut), ("flashfail", t_flashfail), ("solcut", t_solcut), ("restorecut", t_restorecut),
-         ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install)]
+         ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install), ("pnsaddr", t_pnsaddr), ("wdt2boot", t_wdt2boot)]
 
 if __name__ == "__main__":
     for name, fn in TESTS:
