@@ -984,6 +984,11 @@ def t_pnsaddr():
         check(f is not None and not f & 1, "after with-chip: 3-byte addressing (flag status %s)" % f)
         b.ssh("rm -f /tmp/pns-copy.bin; reimu-pns-flash read /tmp/pns-copy.bin", timeout=600)
         same("one more read")
+        # bug 164: not by unbinding the driver: /dev/mtd/sys (mcst-fruid's) kept,
+        # the kernel without the 6.18 spi-aspeed-smc's vunmap warning
+        check('"sys"' in b.out("cat /proc/mtd"), "the PNS flash still \"sys\" in /proc/mtd")
+        w = b.out("dmesg | grep -E 'WARNING|Oops|BUG:' | head -2").strip()
+        check(not w, "no kernel warning (%s)" % w)
         jedec = b.out("reimu-pns-flash status | grep -o '\"jedec\":\"[^\"]*\"'").strip()
         print("    chip: %s" % jedec)
     finally:

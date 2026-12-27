@@ -146,6 +146,20 @@ die() {
 gpio_loaded=
 gpio() { [ -n "$gpio_loaded" ] || { . /libexec/gpio-funcs; gpio_loaded=1; }; }
 
+# single-byte commands to the chip, in the SPI1 controller's user mode
+spi1_cmds() {
+    local cfg=0x1e630000 ctl=0x1e630010 win=0x30000000 c o u b
+    c=$(devmem $cfg 32) && o=$(devmem $ctl 32) || { log "chip commands: can't read the SPI1 controller"; return 1; }
+    u=$(( (o & ~0x30000007) | 3 ))
+    devmem $cfg 32 $(( c | 0x10000 ))
+    for b in "$@"; do
+        devmem $ctl 32 $(( u | 4 )); devmem $ctl 32 $u
+        devmem $win 8 $b
+        devmem $ctl 32 $(( u | 4 ))
+    done
+    devmem $ctl 32 $o; devmem $cfg 32 $c
+}
+
 # The chip as the processor's boot loader reads it: 3-byte addressing. Linux's
 # spi-nor puts a chip over 16 MiB (n25q512, n25q00) into 4-byte addressing and
 # leaves it so when the flash goes back to the host; the E8C2 then reads
@@ -160,24 +174,24 @@ chip_reset() {
     [ "${REIMU_PNS_CHIPRESET:-on}" = off ] && return 0
     [ -n "${REIMU_PNS_SWITCH:-}" ] && return 0
     grep -qx AST2500 /sys/devices/soc0/family 2>/dev/null || return 0
-    local cfg=0x1e630000 ctl=0x1e630010 win=0x30000000 c o u b
-    c=$(devmem $cfg 32) && o=$(devmem $ctl 32) || { log "chip reset: can't read the SPI1 controller"; return 1; }
-    u=$(( (o & ~0x30000007) | 3 ))
-    devmem $cfg 32 $(( c | 0x10000 ))
-    for b in 0xe9 0x66 0x99; do
-        devmem $ctl 32 $(( u | 4 )); devmem $ctl 32 $u
-        devmem $win 8 $b
-        devmem $ctl 32 $(( u | 4 ))
-    done
-    devmem $ctl 32 $o; devmem $cfg 32 $c
+    spi1_cmds 0xe9 0x66 0x99 || return 1
+    mkdir -p $RUN; : > $RUN/chip-3byte
     log "PNS flash chip: 4-byte addressing off, reset (for the host's boot loader)"
-    # the driver bound now set the chip up (4-byte addressing) when it probed
-    # it, and would send 4-byte addresses to the reset chip: garbage read, a
-    # write at the wrong place (bug 161). Unbound, the next connect probes it
-    # again (probe())
-    local d=/sys/bus/platform/drivers/spi-aspeed-smc
-    [ -e $d/1e630000.spi ] && echo 1e630000.spi > $d/unbind
-    return 0
+}
+
+# the BMC's spi-nor set a chip over 16 MiB up in 4-byte addressing when it
+# probed it and keeps sending 4-byte addresses: after chip_reset the chip is
+# back in 3-byte mode, a read garbage, a write at the wrong place (bug 161).
+# Taken again with the driver still bound: write enable (0x06, the n25q wants
+# it) and 4-byte addressing on (0xB7), as the driver did. (Not an unbind and
+# a new probe: the 6.18 spi-aspeed-smc warns in vunmap on unbind, and
+# /dev/mtd/sys, which mcst-fruid opens, would be gone.)
+chip_4b() {
+    [ -f $RUN/chip-3byte ] || return 0
+    rm -f $RUN/chip-3byte
+    [ "$CHIPSIZE" -gt 16777216 ] || return 0
+    spi1_cmds 0x06 0xb7 || return 1
+    log "PNS flash chip: 4-byte addressing on again (as the BMC's driver set it up)"
 }
 
 # the switch: 1 = the flash is the BMC's, 0 = the host's; read back.
@@ -382,12 +396,18 @@ connect() {
     connected=1
     switch 1 || die "Не удалось подключить флеш ПНС к BMC (GPIO_SPI_CONNECT)"
     sleep 1
-    find_dev || probe || die "Флеш ПНС не найден (/dev/mtd/sys)"
+    if find_dev; then
+        fresh=0
+    else
+        probe || die "Флеш ПНС не найден (/dev/mtd/sys)"
+        fresh=1   # probed now: the driver set the chip up itself
+    fi
     echo $DEV > $RUN/dev
     if [ -c "$DEV" ]; then
         n=${DEV##*/}
         CHIPSIZE=$(cat /sys/class/mtd/$n/size) ES=$(cat /sys/class/mtd/$n/erasesize)
         JEDEC=$(cat /sys/class/mtd/$n/device/spi-nor/jedec_id 2>/dev/null)
+        if [ $fresh = 1 ]; then rm -f $RUN/chip-3byte; else chip_4b; fi
     else
         CHIPSIZE=$(stat -c %s "$DEV") ES=4096
     fi

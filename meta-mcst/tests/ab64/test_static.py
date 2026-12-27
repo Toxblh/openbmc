@@ -632,19 +632,27 @@ def _(ctx):
 PNSFLASH = "meta-mcst/meta-ab64/recipes-mcst/reimu-pns-flash/files/reimu-pns-flash"
 
 
-@check("S161", 161, "reimu-pns-flash: after the PNS chip's reset (3-byte addressing for the host) the SPI1 driver unbound, so the next job probes the chip again, not 4-byte addresses to a 3-byte chip")
+@check("S161", 161, "reimu-pns-flash: the PNS chip reset for the host (3-byte addressing), taken again with the driver bound: 4-byte addressing on again (WREN, EN4B), no unbind of the SPI1 driver (bug 164: a kernel warning, /dev/mtd/sys gone)")
 def s161(ctx):
     t = ctx.src(PNSFLASH)
-    m = re.search(r"^chip_reset\(\) \{\n(.*?)^\}", t, re.M | re.S)
-    body = m.group(1) if m else ""
-    unbind = re.search(r"echo 1e630000\.spi > \$d/unbind", body) is not None
-    order = unbind and body.index("unbind") > body.index("0x99")
-    return order, "chip_reset unbinds 1e630000.spi after the reset: %s" % order
+    m = re.search(r"^chip_4b\(\) \{\n(.*?)^\}", t, re.M | re.S)
+    en4b = bool(m) and "spi1_cmds 0x06 0xb7" in m.group(1)
+    called = re.search(r"if \[ \$fresh = 1 \]; then rm -f \$RUN/chip-3byte; else chip_4b; fi", t) is not None
+    r = re.search(r"^chip_reset\(\) \{\n(.*?)^\}", t, re.M | re.S)
+    body = r.group(1) if r else ""
+    flagged, unbind = ": > $RUN/chip-3byte" in body, "unbind" in body
+    ok = en4b and called and flagged and not unbind
+    return ok, "EN4B %s, on connect %s, reset marked %s, unbind in chip_reset %s" % (en4b, called, flagged, unbind)
 
 
-@mutant("S161", "the driver left bound after the reset")
+@mutant("S161", "the chip left in 3-byte addressing when taken again")
 def _(ctx):
-    sub(ctx, PNSFLASH, "    [ -e $d/1e630000.spi ] && echo 1e630000.spi > $d/unbind\n    return 0\n", "    return 0\n")
+    sub(ctx, PNSFLASH, "else chip_4b; fi", "fi")
+
+
+@mutant("S161", "bug 164: the driver unbound after the reset")
+def _(ctx):
+    sub(ctx, PNSFLASH, "    mkdir -p $RUN; : > $RUN/chip-3byte\n", "    mkdir -p $RUN; : > $RUN/chip-3byte\n    echo 1e630000.spi > /sys/bus/platform/drivers/spi-aspeed-smc/unbind\n")
 
 
 FANDBB = "meta-mcst/meta-common/recipes-mcst/reimu-fand/reimu-fand_0.1.bb"
