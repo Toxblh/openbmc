@@ -511,10 +511,11 @@ def t_board():
         s = b.state()
         check(s.get("repairs") == 0 and s.get("corruptions") == 0, "healthy chips: no repairs so far (%s)" % s.get("repairs"))
         t1 = b.now()
-        # 0x4a first: the daemon may see the first writes before the rest (a slow
-        # machine) and dumps then: its 0x38 must be in that dump
+        # the whole corruption at once, as the board's came: reimu-fand held while
+        # the nine i2csets run (on a slow machine they took over a poll, and it
+        # put 0x4a right alone, below GUARD_CORRUPT_REGS, before the dump)
         img = {0x4a: 0x38, 0x11: 0x98, 0x12: 0x80, 0x03: 0x80, 0x05: 0x98, 0x08: 0x98, 0x19: 0x98, 0x21: 0x98, 0x4d: 0x18}
-        b.ssh(" ; ".join("i2cset -f -y 2 0x4c 0x%02x 0x%02x" % x for x in img.items()))
+        b.ssh("p=$(pidof reimu-fand); kill -STOP $p; " + " ; ".join("i2cset -f -y 2 0x4c 0x%02x 0x%02x" % x for x in img.items()) + "; kill -CONT $p")
         s = b.wait_state(lambda s: s["corruptions"] >= 1 and s["repairs"] >= 9, 20)
         got = [b.reg(2, 0x4c, r) for r in (0x11, 0x12, 0x03, 0x05, 0x08, 0x19, 0x21, 0x4d, 0x4a)]
         check(got == [0, 0, 0x06, 0x46, 0, 0x6e, 0x0a, 12, 0x2b], "2-004c corrupted while running: repaired %s" % got)
