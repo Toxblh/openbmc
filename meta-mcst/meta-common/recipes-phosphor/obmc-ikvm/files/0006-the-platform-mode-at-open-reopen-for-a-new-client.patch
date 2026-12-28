@@ -1,0 +1,118 @@
+diff --git a/ikvm_server.cpp b/ikvm_server.cpp
+index 061c6ad..1a240fd 100644
+--- a/ikvm_server.cpp
++++ b/ikvm_server.cpp
+@@ -240,6 +240,8 @@ enum rfbNewClientAction Server::newClient(rfbClientPtr cl)
+         server->pendingResize = false;
+         server->frameCounter = 0;
+     }
++    // the platform's mode as it is now, not as the last client saw it
++    server->video.requestReopen();
+     server->input.setClients(server->numClients);
+ 
+     return RFB_CLIENT_ACCEPT;
+diff --git a/ikvm_video.cpp b/ikvm_video.cpp
+index 6a5aa6c..41c4481 100644
+--- a/ikvm_video.cpp
++++ b/ikvm_video.cpp
+@@ -123,11 +123,21 @@ void Video::getFrame()
+             rc = ioctl(fd, VIDIOC_QBUF, &buf);
+             if (rc)
+             {
+-                log<level::ERR>("Failed to queue buffer",
+-                                entry("ERROR=%s", strerror(errno)));
++                // said once; a few in a row: the device opened again (its
++                // buffers and resolution anew) rather than this for ever
++                if (!qbufFailures++)
++                {
++                    log<level::ERR>("Failed to queue buffer",
++                                    entry("ERROR=%s", strerror(errno)));
++                }
++                if (qbufFailures >= 3)
++                {
++                    reopen = true;
++                }
+             }
+             else
+             {
++                qbufFailures = 0;
+                 buffers[i].queued = true;
+             }
+         }
+@@ -139,6 +149,20 @@ bool Video::needsResize()
+     int rc;
+     v4l2_dv_timings timings;
+ 
++    // a new VNC client or a queue that failed: the device opened again, its
++    // mode read anew (start() sets resizeAfterOpen when it differs)
++    if (reopen.exchange(false))
++    {
++        qbufFailures = 0;
++        if (fd >= 0)
++        {
++            log<level::INFO>("Opening the video device again (a new client "
++                             "or failed buffers): its mode read anew");
++            restart();
++            return resizeAfterOpen; // set by start() when the size changed
++        }
++    }
++
+     if (fd < 0)
+     {
+         return false;
+@@ -423,6 +447,20 @@ void Video::start()
+             xyz::openbmc_project::Common::File::Open::PATH(path.c_str()));
+     }
+ 
++    // the platform's mode as the engine detects it now, set before the
++    // format is read: G_FMT alone gave what the driver last had (640x480
++    // after a start without a signal, or another user's), and VNC stayed at
++    // it while the screen was 1920x1080 (as reimu-kvm does it)
++    {
++        v4l2_dv_timings timings;
++        memset(&timings, 0, sizeof(v4l2_dv_timings));
++        if (ioctl(fd, VIDIOC_QUERY_DV_TIMINGS, &timings) == 0 &&
++            timings.bt.width && timings.bt.height)
++        {
++            ioctl(fd, VIDIOC_S_DV_TIMINGS, &timings);
++        }
++    }
++
+     memset(&fmt, 0, sizeof(v4l2_format));
+     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+     rc = ioctl(fd, VIDIOC_G_FMT, &fmt);
+diff --git a/ikvm_video.hpp b/ikvm_video.hpp
+index fb8c5da..37fea45 100644
+--- a/ikvm_video.hpp
++++ b/ikvm_video.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "ikvm_input.hpp"
+ 
++#include <atomic>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -56,6 +57,11 @@ class Video
+         stop();
+         start();
+     }
++    /* @brief The device opened again at the next check (a new client) */
++    void requestReopen()
++    {
++        reopen = true;
++    }
+ 
+     /*
+      * @brief Gets the desired video frame rate in frames per second
+@@ -129,6 +135,10 @@ class Video
+      *        the open operation
+      */
+     bool resizeAfterOpen;
++    /* @brief Open the device again at the next check */
++    std::atomic<bool> reopen{false};
++    /* @brief Buffers that failed to queue in a row */
++    int qbufFailures = 0;
+     /* @brief Indicates whether or not timings query was last sucessful */
+     bool timingsError;
+     /* @brief File descriptor for the V4L2 video device */

@@ -26,7 +26,8 @@ let wantConnected = false;
 let retryTimer = null;
 const st = { frames: 0, lastFrames: 0, fps: 0, bytes: 0, lastBytes: 0, bps: 0 };
 let source = null; // "h264" | "direct" | "vnc" while connected
-let viaWeb = false; // the direct stream through bmcweb on the page's port (/reimu/kvm)
+let viaWeb = false;
+let vncAsk = false; // obmc-ikvm wanted its own VNC password (an older firmware) // the direct stream through bmcweb on the page's port (/reimu/kvm)
 let directFailed = false; // the direct stream did not open: fall back to VNC in auto
 const SOURCES = { auto: "Авто", h264: "H.264 с хоста (видеокарта)", direct: "Прямой JPEG (видеодвижок BMC)", vnc: "VNC" };
 // the host's codec: what the browser decodes before a stream, what the host
@@ -561,6 +562,14 @@ function connectVnc() {
     if (!clean && wantConnected && root) retryTimer = setTimeout(connect, 3000);
   });
   r.addEventListener("credentialsrequired", () => {
+    // obmc-ikvm takes bmcweb's connection (the web session checked) without
+    // a VNC password: none asked; only a firmware that still wants one gets
+    // the prompt (vncAsk, after its refusal)
+    if (!vncAsk) {
+      r._reimuNoAsk = true;
+      r.sendCredentials({ password: "bmcweb" });
+      return;
+    }
     let pw = "";
     try {
       pw = sessionStorage.getItem("reimu-vnc") || "";
@@ -577,6 +586,12 @@ function connectVnc() {
     r.sendCredentials({ password: pw });
   });
   r.addEventListener("securityfailure", (e) => {
+    if (r._reimuNoAsk && !vncAsk) {
+      // an older obmc-ikvm wants its password after all: ask for it
+      vncAsk = true;
+      r._reconnect = true;
+      return;
+    }
     try {
       sessionStorage.removeItem("reimu-vnc");
     } catch (err) {

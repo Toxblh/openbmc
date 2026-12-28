@@ -18,3 +18,10 @@ do_install_append() {
 }
 # no VNC client: wait 0.25 s, not one frame time (60 wakeups a second, ~4% CPU)
 SRC_URI += " file://0004-idle-wait-without-client.patch "
+# a client on the BMC itself (bmcweb's /kvm/0: the web session checked) needs no
+# VNC password; port 5900 from the network still does
+SRC_URI += " file://0005-no-VNC-password-from-the-BMC-itself.patch "
+# the mode the engine detects set at open (G_FMT alone gave 640x480 left from a
+# start without a signal); opened again for each new client and after buffers
+# fail to queue: VNC stayed at 640x480 while the screen was 1920x1080
+SRC_URI += " file://0006-the-platform-mode-at-open-reopen-for-a-new-client.patch "
