@@ -33,8 +33,10 @@ may ask it for a few things.
     0x98 in every writable register of an lm96163. Every 2 s any pwm-fan and
     any driver bound to those clients (BUS_OWNED) is unbound and pwmd stopped;
     these buses' hwmon is never read; bus-owner install keeps the modules out
-    and pwmd disabled. With the BMC down or on its stock firmware nobody drives
-    the fans then (README.md). Not enforceable from an x86 OS under Lintel
+    and pwmd disabled. With no word from the BMC for BUS_RELEASE_SEC (down, its
+    stock firmware) the host's OS gets them back (the modules loaded past the
+    install line, the clients bound again, pwmd started if it ran before) until
+    the BMC answers again (README.md). Not enforceable from an x86 OS under Lintel
 
 The video card's fan: the policy the BMC asks for is kept by the agent. The
 driver resets it after a GPU reset (amdgpu hang: pwm1_enable back to 2, the
@@ -149,6 +151,7 @@ DEFAULTS = {
     "INTERVAL": 10,           # s between metrics
     "GPU_FAN_FLOOR": 30,      # % the manual duty never goes below
     "LINK_LOST_SEC": 60,      # no word from the BMC this long: see GpuFan
+    "BUS_RELEASE_SEC": 180,   # no word from the BMC this long: its I2C buses back to the host's OS (BusOwner)
     "GPU_FAN_LINK_LOST": 40,  # % held meanwhile while the card is cool; 0: to the driver
     "ALLOW": set(OPS + LOCAL_OPS),
     "EDAC_AUTOLOAD": False,   # modprobe e2k_edac at start when EDAC is absent
@@ -187,6 +190,7 @@ def parse_config(text):
     c["INTERVAL"] = min(max(c["INTERVAL"], 2), 3600)
     c["GPU_FAN_FLOOR"] = min(max(c["GPU_FAN_FLOOR"], 20), 100)
     c["LINK_LOST_SEC"] = min(max(c["LINK_LOST_SEC"], 15), 3600)
+    c["BUS_RELEASE_SEC"] = min(max(c["BUS_RELEASE_SEC"], 30), 3600)
     c["GPU_FAN_LINK_LOST"] = min(max(c["GPU_FAN_LINK_LOST"], 0), 100)
     return c
 
@@ -1142,6 +1146,9 @@ class BusOwner:
     def __init__(self, fs, run, cfg):
         self.fs, self.run, self.cfg = fs, run, cfg
         self.failed = set()
+        self.unbound = {}  # name: driver, what this agent unbound (bound again on a release)
+        self.last_ok = None  # the BMC last heard (agent time); none yet: the first tick
+        self.released = False
         self.pwmd_told = False
         self.pwmd_err_told = False
         self.pwmd_strikes = 0
@@ -1213,10 +1220,55 @@ class BusOwner:
             events.append({"kind": "bmc_owns_i2c", "text": text})
         return events
 
-    def tick(self):
+    def _release(self):
+        """the BMC gone (down, its stock firmware, unpaired) for BUS_RELEASE_SEC:
+        nobody would drive the fans (bug 171: the 4E8CB-MSWTX's stock BMC
+        doesn't; after a power loss its LM96163s stay at 0 %). The host's OS
+        gets them back: the modules past this agent's install /bin/true, the
+        clients it unbound bound again, pwmd started if it ran before"""
+        self.released = True
+        for m in BUS_MODULES:
+            self.run(["modprobe", "-i", m], timeout=30)
+        for name, drv in list(self.unbound.items()):
+            d = "/sys/bus/i2c/drivers/%s/bind" % drv if not drv == "pwm-fan" else "/sys/bus/platform/drivers/pwm-fan/bind"
+            try:
+                self.fs.write(d, name)
+            except OSError:
+                pass
+        self.unbound.clear()
+        try:
+            with open(self.fs.p(BUS_STATE)) as f:
+                was = f.read().strip().partition("=")[2]
+        except OSError:
+            was = ""
+        if was in PWMD_ON or was == "generated":
+            Init(self.fs, self.run).ctl("start", "pwmd", timeout=30)
+        self.pwmd_told = self.pwmd_err_told = False
+        self.pwmd_strikes = 0
+        text = ("no word from the BMC for %d s: its I2C buses back to this OS (fan drivers loaded%s) until it answers "
+                "again" % (self.cfg["BUS_RELEASE_SEC"], ", pwmd started" if was in PWMD_ON or was == "generated" else ""))
+        log(text)
+        return [{"kind": "bmc_owns_i2c_released", "text": text}]
+
+    def tick(self, now=None, link_ok=True):
         events = []
         if "bmc_owns_i2c" not in self.cfg["ALLOW"]:
             return events
+        if now is not None and self.last_ok is None:
+            self.last_ok = now
+        if now is not None and not link_ok:
+            if self.released:
+                return events
+            if now - self.last_ok >= self.cfg["BUS_RELEASE_SEC"]:
+                return self._release()
+        elif link_ok:
+            if now is not None:
+                self.last_ok = now
+            if self.released:
+                self.released = False
+                text = "the BMC answers again: its I2C buses are its own again"
+                log(text)
+                events.append({"kind": "bmc_owns_i2c", "text": text})
         for name, drv, unbind in shared_bus_bound(self.fs):
             try:
                 self.fs.write(unbind, name)
@@ -1226,6 +1278,7 @@ class BusOwner:
                     log("the BMC's I2C buses: %s (%s) not unbound: %s" % (name, drv, e))
                 continue
             self.failed.discard(name)
+            self.unbound[name] = drv
             text = "the BMC is the only I2C master here: %s (%s) unbound" % (name, drv)
             log(text)
             events.append({"kind": "bmc_owns_i2c", "text": text})
@@ -2352,7 +2405,7 @@ class Agent:
 
     def local_tick(self, now, link_ok):
         """every 2 s, linked or not: the GPU fan policy, the BMC's USB hub, its I2C buses, its USB network"""
-        return self.fan.tick(now, link_ok) + self.hub.tick() + self.bus.tick() + self.usbnet.tick(now)
+        return self.fan.tick(now, link_ok) + self.hub.tick() + self.bus.tick(now, link_ok) + self.usbnet.tick(now)
 
     def credentials_changed(self):
         """a pairing (pair --pair, install.sh) wrote a new key or address"""

@@ -235,11 +235,14 @@ the BMC is the only master there; host i2c-3 (FRU, RTC) and l_pcs stay the host'
   stops a running pwmd; an event and a log line when it acts. `i2c_owner` {enforced,
   clean, found, modprobe_conf} in the inventory and metrics, on the page. It
   never reads these buses' hwmon. A host without these devices is just clean.
-* **What this costs:** with the BMC down or on the old stock firmware nobody
-  drives the fans. They hold their last duty, which `reimu-fand --failsafe`
-  leaves at 100 %. `install.sh --uninstall` gives the host its own control back:
-  the file removed, pwmd as it was; it unbinds nothing, and the drivers
-  come back with the host's next reboot.
+* **The BMC gone:** with no word from it for `BUS_RELEASE_SEC` (default 180 s:
+  a BMC reboot fits in it; the fans hold their last duty meanwhile) the host's OS
+  gets the buses back: the modules loaded past the install line (`modprobe -i`),
+  the clients the agent unbound bound again, pwmd started if it ran before. The
+  BMC answering again takes them back. So a BMC on the old stock firmware, which
+  doesn't drive the 4E8CB-MSWTX's fans (after a power loss its LM96163s stay at
+  0 %), leaves them to the host's OS, not to nobody. `install.sh --uninstall`
+  gives the host its own control back for good: the file removed, pwmd as it was.
 * An x86 OS under Lintel (Windows) can't be held to this: no agent runs there and
   its firmware or drivers may use the buses.
 

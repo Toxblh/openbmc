@@ -6,7 +6,7 @@
 Nothing of the machine it runs on is read or written: every path goes through
 the agent's Fs(root) and every command through a recording fake runner.
 """
-import gzip, struct, subprocess
+import gzip, re, struct, subprocess
 import base64
 import time, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, unittest
 
@@ -1206,6 +1206,12 @@ class KernelFs(hd.Fs):
             self.unbinds.append(value)
             os.remove(self.p(path[:-len("/unbind")]))
             return
+        m = re.match(r"^/sys/bus/(i2c|platform)/drivers/([^/]+)/bind$", path)
+        if m:  # the device gets its driver link back
+            bus, drv = m.groups()
+            base = "/sys/devices/platform/l_i2c/i2c-%s/%s" % (value.split("-")[0], value) if bus == "i2c" else "/sys/bus/platform/devices/" + value
+            os.symlink(self.p("/sys/bus/%s/drivers/%s" % (bus, drv)), self.p(base + "/driver"))
+            return
         super().write(path, value)
 
 
@@ -1362,6 +1368,42 @@ class TestBusOwner(Base):
         ev = ag.local_tick(0, False)
         self.assertEqual(len(self.kfs.unbinds), 12)
         self.assertTrue(any(e["kind"] == "bmc_owns_i2c" for e in ev))
+
+    def test_bmc_gone_the_buses_given_back(self):
+        """bug 171: the BMC down or back on its stock firmware (it doesn't drive
+        the 4E8CB-MSWTX's fans): after BUS_RELEASE_SEC without it, the host's OS
+        drives them again; the BMC back: its buses again"""
+        self.t.put(self.STATE, "pwmd=enabled")
+        self.t.put("/proc/1/comm", "systemd")
+        self.run.table["systemctl"] = (0, "")
+        self.run.table["modprobe"] = (0, "")
+        o = self.owner("BUS_RELEASE_SEC=180")
+        o.tick(0, True)
+        self.assertEqual(len(self.kfs.unbinds), 12)
+        self.run.calls.clear()
+        self.assertEqual([e for e in o.tick(100, False) if e["kind"] == "bmc_owns_i2c_released"], [], "a BMC reboot: kept a while")
+        ev = o.tick(181, False)
+        self.assertTrue(any(e["kind"] == "bmc_owns_i2c_released" for e in ev), ev)
+        for m in ("lm63", "emc2305", "pwm_fan", "pmbus", "ir38064"):
+            self.assertIn(["modprobe", "-i", m], self.run.calls, "past the agent's install /bin/true")
+        self.assertIn(["systemctl", "start", "pwmd"], self.run.calls, "pwmd was enabled: started")
+        self.assertTrue(self.bound("0-004c") and self.bound("1-002c"), "the clients it unbound bound again")
+        self.t.put("/proc/4242/comm", "pwmd")
+        self.run.calls.clear()
+        n = len(self.kfs.unbinds)
+        self.assertEqual(o.tick(190, False), [], "released: nothing stopped, nothing unbound")
+        self.assertEqual((len(self.kfs.unbinds), self.run.calls), (n, []))
+        ev = o.tick(200, True)
+        self.assertIn(["systemctl", "stop", "pwmd"], self.run.calls, "the BMC back: pwmd stopped again")
+        self.assertFalse(self.bound("0-004c"), "and the clients unbound again")
+
+    def test_bmc_gone_pwmd_was_off(self):
+        self.t.put(self.STATE, "pwmd=disabled")
+        self.run.table["modprobe"] = (0, "")
+        o = self.owner("BUS_RELEASE_SEC=60")
+        o.tick(0, True)
+        o.tick(61, False)
+        self.assertFalse([c for c in self.run.calls if "pwmd" in c], "pwmd off before the agent: left off")
 
     def test_metrics_do_not_read_the_shared_buses(self):
         d = "/sys/devices/platform/l_i2c/i2c-"
