@@ -1,7 +1,0 @@
-[Unit]
-Description=REIMU fan control: the board's profile picked again (reimu-fand reloaded)
-
-[Service]
-Type=oneshot
-# only if it runs: reimu-fand-board, then SIGHUP (ExecReload)
-ExecStart=/bin/systemctl try-reload-or-restart reimu-fand.service

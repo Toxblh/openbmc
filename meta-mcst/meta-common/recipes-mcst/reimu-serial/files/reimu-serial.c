@@ -550,10 +550,36 @@ static void hist_append(struct port *p, int64_t ts, const char *buf, size_t len)
     if (++p->hist_lines >= p->maxlines) hist_compact(p);
 }
 
+/* The platform's PNS starting on the host's console ("CPU#C0: BOOT started."
+ * on the E8C2, after a power-on or a reset) and handing over to the OS
+ * ("Starting kernel"): RUN_DIR/platform-boot "<ms of the start> boot|kernel".
+ * reimu-fand and reimu-hwmon leave the I2C alone after a start (the PNS reads
+ * the memory's SPD on the buses they share: bug 167) */
+static void platform_boot_line(const struct port *p, const char *buf, size_t len)
+{
+    static int64_t started;
+    const char *state = NULL;
+    if (strcmp(p->name, "host")) return;
+    if (memmem(buf, len, "BOOT started.", 13))
+    {
+        started = p->pts;
+        state = "boot";
+    }
+    else if (started && memmem(buf, len, "Starting kernel", 15))
+        state = "kernel";
+    if (!state) return;
+    char tmp[] = RUN_DIR "/platform-boot.new";
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "%lld %s\n", (long long)started, state);
+    if (fclose(f) == 0) rename(tmp, RUN_DIR "/platform-boot");
+}
+
 static void line_finish(struct port *p)
 {
     size_t len = p->plen;
     if (len && p->partial[len - 1] == '\r') len--;
+    platform_boot_line(p, p->partial, len);
     ring_push(p, p->pts, p->partial, len);
     hist_append(p, p->pts, p->partial, len);
     p->plen = 0;

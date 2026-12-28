@@ -165,9 +165,36 @@ static void set_host(const char *st)
     s_host = on;
 }
 
+/* reimu-serial's RUN_DIR/platform-boot: the ms the platform's PNS last
+ * started (bug 167: a reset without a power cycle, its PNS reads the memory's
+ * SPD on the CPU channels): SETTLE_SEC again from then, as at a power-on.
+ * REIMU_PLATFORM_BOOT: another file (tests) */
+static int64_t s_boot_seen = -1;
+static void platform_boot_check(int64_t now)
+{
+    const char *path = getenv("REIMU_PLATFORM_BOOT") ? getenv("REIMU_PLATFORM_BOOT") : "/run/reimu-serial/platform-boot";
+    long long v = 0;
+    FILE *fp = fopen(path, "r");
+    if (fp)
+    {
+        if (fscanf(fp, "%lld", &v) != 1) v = 0;
+        fclose(fp);
+    }
+    if (s_boot_seen < 0) s_boot_seen = v; /* a start before ours: done with */
+    if (v == s_boot_seen) return;
+    s_boot_seen = v;
+    if (s_host == 1)
+    {
+        s_running_since = now;
+        save_since(s_running_since);
+        hlog(5, "the platform's PNS started (a reset): the bus is left alone for %d s", s_settle_ms / 1000);
+    }
+}
+
 /* "off", "starting" (SETTLE_SEC not over), "on" */
 static const char *platform(int64_t now)
 {
+    platform_boot_check(now);
     if (s_host != 1) return "off";
     return now - s_running_since < s_settle_ms ? "starting" : "on";
 }

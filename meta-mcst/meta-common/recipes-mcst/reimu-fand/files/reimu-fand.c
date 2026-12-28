@@ -143,6 +143,58 @@ static void load_config(int initial)
     memcpy(F.err, err, sizeof(err[0]) * F.nerr);
 }
 
+/* The platform's device tree and FRU ID: mcst-fruid writes them only while
+ * the platform is off, so a BMC started with it running has none and no
+ * board profile (on the 4E8CB-MSWTX: a tachometer alarm, every fan at full).
+ * Written later: the profile picked again (reimu-fand-board) and the config
+ * re-read (bug 159). A stat per poll here, not a systemd path unit: that one
+ * watched all of /var/volatile, which overheatd rewrites at every poll, and
+ * woke PID 1 for each write (bug 168: sshd, socket-activated, starved).
+ * REIMU_FAND_PLATFORM_DIR, REIMU_FAND_BOARD_CMD: other ones (tests). */
+static char s_platform_sig[160];
+static int s_platform_seen;
+static void platform_files_check(void)
+{
+    const char *dir = getenv("REIMU_FAND_PLATFORM_DIR") ? getenv("REIMU_FAND_PLATFORM_DIR") : "/var/volatile";
+    static const char *names[] = { "motherboard_devtree.dtb", "motherboard_info.xml" };
+    char sig[160] = "", path[256];
+    size_t l = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        if (stat(path, &st) == 0)
+            l += snprintf(sig + l, sizeof(sig) - l, "%lld.%ld:%lld;", (long long)st.st_mtim.tv_sec, (long)st.st_mtim.tv_nsec, (long long)st.st_size);
+        else
+            l += snprintf(sig + l, sizeof(sig) - l, "-;");
+    }
+    if (!s_platform_seen)
+    {
+        s_platform_seen = 1;
+        snprintf(s_platform_sig, sizeof(s_platform_sig), "%s", sig);
+        return;
+    }
+    if (!strcmp(sig, s_platform_sig)) return;
+    snprintf(s_platform_sig, sizeof(s_platform_sig), "%s", sig);
+    const char *cmd = getenv("REIMU_FAND_BOARD_CMD") ? getenv("REIMU_FAND_BOARD_CMD") : "/usr/libexec/reimu-fand-board";
+    int rc = system(cmd);
+    fand_log(5, "the platform's device tree or FRU ID changed: board profile picked again (%s), config re-read", rc == 0 ? "ok" : "failed");
+    load_config(0);
+}
+
+/* reimu-serial's RUN_DIR/platform-boot: the ms the platform's PNS last
+ * started, 0 none (bug 167). REIMU_PLATFORM_BOOT: another file (tests) */
+static int64_t platform_boot_mark(void)
+{
+    const char *path = getenv("REIMU_PLATFORM_BOOT") ? getenv("REIMU_PLATFORM_BOOT") : "/run/reimu-serial/platform-boot";
+    long long v = 0;
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    if (fscanf(fp, "%lld", &v) != 1) v = 0;
+    fclose(fp);
+    return v;
+}
+
 /* /run/reimu-fand/host-on: since when (CLOCK_MONOTONIC ms) the host has been
  * on, so that a restarted daemon doesn't wait SETTLE_SEC again */
 static void save_on_since(void)
@@ -560,6 +612,8 @@ static void emit_changes(void)
 static int on_tick(sd_event_source *s, uint64_t usec, void *ud)
 {
     int64_t now = now_ms();
+    platform_files_check();
+    F.boot_mark = platform_boot_mark();
     query_host(now);
     fand_step(&F, now, decide_host(now));
     save_on_since();
@@ -629,6 +683,7 @@ static int run_daemon(void)
     snprintf(s_runfile, sizeof(s_runfile), "%s/host-on", rd);
     snprintf(s_turbofile, sizeof(s_turbofile), "%s/turbo", rd);
     load_config(1);
+    F.boot_mark = F.boot_seen = platform_boot_mark(); /* a start before ours: done with */
     load_on_since();
     s_start = now_ms();
     load_turbo(s_start);

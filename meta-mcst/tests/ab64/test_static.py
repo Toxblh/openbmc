@@ -660,32 +660,47 @@ FANDPATH = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board
 FANDPSVC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.service"
 
 
-@check("S159", 159, "reimu-fand reloaded (its board profile picked) when the platform's device tree or FRU ID is written after it started: reimu-fand-board.path enabled")
+FANDC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand.c"
+SERIALC = "meta-mcst/meta-common/recipes-mcst/reimu-serial/files/reimu-serial.c"
+HWMONC = "meta-mcst/meta-common/recipes-mcst/reimu-hwmon/files/reimu-hwmon.c"
+
+
+@check("S159", 159, "reimu-fand picks the board profile again when the platform's device tree or FRU ID is written after it started, by a stat per poll (bug 168: no systemd path unit on /var/volatile)")
 def s159(ctx):
-    bb, pth, svc = ctx.src(FANDBB), ctx.src(FANDPATH), ctx.src(FANDPSVC)
-    m = re.search(r'^SYSTEMD_SERVICE_\$\{PN\} = "([^"]*)"', bb, re.M)
-    enabled = bool(m) and "reimu-fand-board.path" in m.group(1).split()
-    watched = unit_get(pth, "PathChanged")
-    reload = "try-reload-or-restart reimu-fand.service" in " ".join(unit_get(svc, "ExecStart"))
-    # bug 163: After= a service of multi-user: an ordering cycle with paths.target, the start dropped
-    late = [u for u in unit_get(pth, "After") for u in u.split() if u.endswith(".service")]
-    ok = enabled and "/var/volatile/motherboard_devtree.dtb" in watched and reload and "file://reimu-fand-board.service" in bb and not late
-    return ok, "enabled %s, watches %s, reloads %s, after services %s" % (enabled, watched, reload, late)
+    bb, c = ctx.src(FANDBB), ctx.src(FANDC)
+    called = re.search(r"on_tick\(.*?\{.*?platform_files_check\(\);", c, re.S) is not None
+    names = "motherboard_devtree.dtb" in c and "motherboard_info.xml" in c and "reimu-fand-board" in c
+    path_unit = ".path" in bb or ctx.src_exists("meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.path")
+    return called and names and not path_unit, "checked every poll %s, the files and the picker %s, a path unit %s" % (called, names, path_unit)
 
 
-@mutant("S159", "the path unit not enabled")
+@mutant("S159", "the check not called")
 def _(ctx):
-    sub(ctx, FANDBB, '"reimu-fand.service reimu-fand-board.path"', '"reimu-fand.service"')
+    sub(ctx, FANDC, "    platform_files_check();\n", "")
 
 
-@mutant("S159", "bug 163: After=reimu-fand.service (an ordering cycle with paths.target)")
+@mutant("S159", "bug 168: a path unit back")
 def _(ctx):
-    sub(ctx, FANDPATH, "[Path]\n", "After=reimu-fand.service\n\n[Path]\n")
+    sub(ctx, FANDBB, 'SYSTEMD_SERVICE_${PN} = "reimu-fand.service"', 'SYSTEMD_SERVICE_${PN} = "reimu-fand.service reimu-fand-board.path"')
 
 
-@mutant("S159", "the device tree not watched")
+@check("S167", 167, "a reset of the running platform: reimu-serial marks its PNS start (BOOT started.), reimu-fand and reimu-hwmon leave the I2C alone for SETTLE_SEC from it (the PNS reads the memory's SPD there)")
+def s167(ctx):
+    sc, fc, hc = ctx.src(SERIALC), ctx.src(FANDC), ctx.src(HWMONC)
+    writes = '"BOOT started."' in sc and "platform_boot_line(p, p->partial, len);" in sc and 'RUN_DIR "/platform-boot"' in sc
+    fand = "F.boot_mark = platform_boot_mark();" in fc and "F.boot_mark = F.boot_seen = platform_boot_mark();" in fc
+    hwmon = "platform_boot_check(now);" in hc and "/run/reimu-serial/platform-boot" in hc
+    return writes and fand and hwmon, "reimu-serial writes %s, reimu-fand reads %s, reimu-hwmon reads %s" % (writes, fand, hwmon)
+
+
+@mutant("S167", "reimu-serial doesn't mark it")
 def _(ctx):
-    sub(ctx, FANDPATH, "PathChanged=/var/volatile/motherboard_devtree.dtb\n", "")
+    sub(ctx, SERIALC, "    platform_boot_line(p, p->partial, len);\n", "")
+
+
+@mutant("S167", "reimu-hwmon doesn't look")
+def _(ctx):
+    sub(ctx, HWMONC, "    platform_boot_check(now);\n", "")
 
 
 @check("S36", 36, "phosphor-fan-control, -monitor and -presence-tach not in the image (reimu-fand owns the fans)")
@@ -1024,6 +1039,7 @@ FAND_MUTANTS = [
     ("35p", "fand.c", "    if (!f->c.lm_guard_all) return n;\n", "", "bug 153: LM96163_GUARD=pwm ignored: the 4E8CB-MSWTX's own chip setup overwritten with the 1E8CB-uATX's"),
     ("35q", "fand.c", "                o->fan[0] = NAN;\n", "                o->fan[0] = 0;\n", "bug 157: a fan chip without a tachometer shown at 0 rpm"),
     ("35s", "fand.c", "        f->tach_alarm = f->tach_latched = f->tach_verify = 0;\n        f->tach_low_since = f->tach_ok_since = 0;\n    }\n    f->gen++;\n", "    }\n    f->gen++;\n", "bug 159: a reload to a profile without a tachometer keeps the alarm about one"),
+    ("35t", "fand.c", "    if (f->boot_mark != f->boot_seen)\n", "    if (0)\n", "bug 167: a reset of the running platform: the bus not left alone while its PNS reads the memory's SPD"),
     ("35r", "fand.c", "        buf_jstr(b, f->c.zone_name[zi][0] ? f->c.zone_name[zi] : zone_name_default[zi]);\n", "        buf_jstr(b, zone_name_default[zi]);\n", "bug 157: the 1E8CB-uATX's zone names on every board"),
 ]
 

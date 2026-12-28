@@ -2107,6 +2107,30 @@ static void t_profile_late(void)
           reg(6, 0x4c, 0x4c));
 }
 
+/* bug 167: a reset of the running platform (no power cycle) starts its PNS,
+ * which reads the memory's SPD on the CPU channels these chips share: our
+ * transfers there failed it ("Failed to read mtb/ftb units ... CRITICAL
+ * ERROR", the 4E8CB-MSWTX hung). reimu-serial sees "BOOT started." on the
+ * host's console: the bus is left alone for SETTLE_SEC as at a power-on */
+static void t_reset_settle(void)
+{
+    struct fand f;
+    struct config c = cfg_test();
+    board();
+    T = 1000000;
+    fand_init(&f, &c, T);
+    f.on_since_hint = T - 100000;
+    run(&f, 5, HOST_ON);
+    CHECK(f.phase == PH_RUN, "running (phase %d)", f.phase);
+    f.boot_mark = 2;
+    unsigned long t0 = hw_transfers();
+    run(&f, c.settle_ms / 1000.0 - 2, HOST_ON);
+    CHECK(f.phase == PH_SETTLE && hw_transfers() == t0, "the platform's PNS started: no transfer for SETTLE_SEC (phase %d, %lu transfers)", f.phase,
+          hw_transfers() - t0);
+    run(&f, 4, HOST_ON);
+    CHECK(f.phase == PH_RUN && hw_transfers() > t0, "then control again (phase %d)", f.phase);
+}
+
 int main(void)
 {
     snprintf(R, sizeof(R), "%s/fand-test-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", getpid());
@@ -2118,7 +2142,7 @@ int main(void)
         { "failsafe_inputs", t_failsafe_inputs }, { "outputs", t_outputs }, { "tach", t_tach }, { "manual", t_manual },
         { "reload", t_reload }, { "json", t_json }, { "fan_model", t_fan_model }, { "fan_range", t_fan_range },
         { "tach_mode", t_tach_mode }, { "floor_full", t_floor_full }, { "turbo", t_turbo }, { "gpu", t_gpu }, { "guard", t_guard },
-        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target }, { "multi_cpu", t_multi_cpu }, { "profile_late", t_profile_late },
+        { "on_since_hint", t_on_since_hint }, { "poll_watchdog", t_poll_watchdog }, { "failsafe_verify", t_failsafe_verify }, { "bus_cost", t_bus_cost }, { "readings", t_readings }, { "target", t_target }, { "multi_cpu", t_multi_cpu }, { "profile_late", t_profile_late }, { "reset_settle", t_reset_settle },
     };
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
     {

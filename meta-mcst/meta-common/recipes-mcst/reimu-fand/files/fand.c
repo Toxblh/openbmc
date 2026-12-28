@@ -1961,6 +1961,22 @@ void fand_step(struct fand *f, int64_t now, int host)
         set_led(f, f->tach_latched);
         return;
     }
+    /* bug 167: the running platform reset (no power cycle): its PNS reads
+     * the memory's SPD on the CPU channels again, which our transfers made
+     * fail. reimu-serial saw "BOOT started." on its console: the bus is left
+     * alone for SETTLE_SEC as at a power-on (the fans keep their duty) */
+    if (f->boot_mark != f->boot_seen)
+    {
+        f->boot_seen = f->boot_mark;
+        if (f->phase == PH_RUN || f->phase == PH_SETTLE)
+        {
+            f->phase = PH_SETTLE;
+            f->on_since = now;
+            fand_log(5, "the platform's PNS started (a reset): the bus is left alone for %d s", f->c.settle_ms / 1000);
+            f->gen++;
+            return;
+        }
+    }
     if (f->phase == PH_OFF || f->phase == PH_WAIT)
     {
         f->phase = PH_SETTLE;

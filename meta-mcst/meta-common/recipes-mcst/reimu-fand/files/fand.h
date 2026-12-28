@@ -173,6 +173,7 @@ struct fand
     int host, phase;
     int64_t now, last_step, on_since, run_since, full_until, pending_since;
     int64_t on_since_hint; /* from the run file: the host was on since then (ms), -1 none */
+    int64_t boot_mark, boot_seen; /* the platform's PNS started (reimu-serial): a mark that changes, bug 167 */
     int tach_alarm, tach_latched, tach_alarms;
     int tach_verify; /* the CPU fan at full speed to check its tachometer */
     int64_t tach_verify_since;
