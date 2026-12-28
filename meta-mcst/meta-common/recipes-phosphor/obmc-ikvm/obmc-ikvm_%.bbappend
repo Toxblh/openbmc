@@ -25,3 +25,6 @@ SRC_URI += " file://0005-no-VNC-password-from-the-BMC-itself.patch "
 # start without a signal); opened again for each new client and after buffers
 # fail to queue: VNC stayed at 640x480 while the screen was 1920x1080
 SRC_URI += " file://0006-the-platform-mode-at-open-reopen-for-a-new-client.patch "
+# a resize found while no client watched stays pending for the first one (it was
+# cleared: the screen kept 800x600 while the frames were 1920x1080)
+SRC_URI += " file://0007-a-resize-found-without-clients-kept-for-the-first.patch "
