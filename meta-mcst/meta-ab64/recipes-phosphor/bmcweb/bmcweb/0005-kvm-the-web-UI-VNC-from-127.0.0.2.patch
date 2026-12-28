@@ -1,0 +1,37 @@
+From 10a54a9264fd522fa0d38df27761fd9279f9be5c Mon Sep 17 00:00:00 2001
+From: Toxblh <toxblh@gmail.com>
+Date: Mon, 28 Dec 2026 23:19:09 +0000
+Subject: [PATCH] kvm: the web UI's VNC from 127.0.0.2
+
+obmc-ikvm asks the connection from 127.0.0.2 for no VNC password: bmcweb has
+checked the web session and its privileges. An SSH tunnel to port 5900 comes
+from 127.0.0.1 and is still asked for one.
+---
+ include/kvm_websocket.hpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/include/kvm_websocket.hpp b/include/kvm_websocket.hpp
+index 6798e76a..a94ab359 100644
+--- a/include/kvm_websocket.hpp
++++ b/include/kvm_websocket.hpp
+@@ -21,6 +21,17 @@ class KvmSession
+     {
+         boost::asio::ip::tcp::endpoint endpoint(
+             boost::asio::ip::make_address("127.0.0.1"), 5900);
++        // from 127.0.0.2: obmc-ikvm asks this connection (the web session
++        // and its privileges checked here) for no VNC password, an SSH
++        // tunnel's (127.0.0.1) still for one
++        boost::system::error_code bec;
++        hostSocket.open(boost::asio::ip::tcp::v4(), bec);
++        if (!bec)
++        {
++            hostSocket.bind(boost::asio::ip::tcp::endpoint(
++                                boost::asio::ip::make_address("127.0.0.2"), 0),
++                            bec);
++        }
+         hostSocket.async_connect(
+             endpoint, [this, &connIn](const boost::system::error_code& ec) {
+                 if (ec)
+-- 
+2.54.0
+

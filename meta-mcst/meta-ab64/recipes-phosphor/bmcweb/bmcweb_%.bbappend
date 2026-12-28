@@ -13,3 +13,6 @@ CXXFLAGS_append = " -Wno-error=deprecated-declarations"
 # /reimu/kvm: the direct KVM stream (reimu-kvm) through the web UI's own port;
 # each websocket message written with its own kind (text or binary)
 SRC_URI += " file://0004-reimu-kvm-stream-through-the-web-UI-port.patch "
+# /kvm/0 connects to obmc-ikvm from 127.0.0.2: no VNC password for it (the web
+# session checked), an SSH tunnel (127.0.0.1) still asked for one
+SRC_URI += " file://0005-kvm-the-web-UI-VNC-from-127.0.0.2.patch "
