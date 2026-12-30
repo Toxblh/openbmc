@@ -292,6 +292,21 @@ uboot_nodelay() {
     env_set bootdelay -2
 }
 
+# the A/B script and the watchdog setup as this firmware has them: an update
+# doesn't run setup-env, a board installed earlier kept the old ones (WDT1 armed
+# only after saveenv, WDT2 left running: REGRESSIONS 172)
+uboot_script() {
+    [ "$(env_get bootcmd)" = "run reimu_ab" ] || return 0
+    f=/usr/share/reimu-ab/reimu-ab.env
+    [ -f $f ] || return 0
+    for n in reimu_ab reimu_wdt; do
+        v=$(sed -n "s/^$n //p" $f)
+        [ -n "$v" ] && [ "$(env_get $n)" != "$v" ] || continue
+        log "U-Boot $n updated to this firmware's"
+        env_set $n "$v"
+    done
+}
+
 do_boot() {
     k=$(booted kernel) r=$(booted rofs) st=$(booted state)
     [ -n "$k" ] || { log "not booted by the A/B initramfs"; return 0; }
@@ -323,6 +338,7 @@ do_boot() {
         fi
         env_set reimu_tries 0
         uboot_nodelay
+        uboot_script
         return 0
     fi
     if [ "$(env_get reimu_pending)" = 1 ]; then
@@ -346,6 +362,7 @@ do_boot() {
     env_set reimu_slot $k
     env_set reimu_tries 0
     uboot_nodelay
+    uboot_script
 }
 
 do_set_slot() {

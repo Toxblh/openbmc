@@ -8,8 +8,24 @@
 REG=0x1e78501c
 GOOD=0x023ffff3
 v=$(devmem $REG 32 2>/dev/null) || exit 0
-[ $((v)) -eq $((GOOD)) ] && exit 0
-devmem $REG 32 $GOOD
-printf '<2>reimu: WDT1 reset mask 0x%08x set to 0x%08x (now 0x%08x) before the %s\n' \
-    $((v)) $((GOOD)) $(($(devmem $REG 32))) "${1:-reboot}" > /dev/kmsg
+if [ $((v)) -ne $((GOOD)) ]; then
+    devmem $REG 32 $GOOD
+    printf '<2>reimu: WDT1 reset mask 0x%08x set to 0x%08x (now 0x%08x) before the %s\n' \
+        $((v)) $((GOOD)) $(($(devmem $REG 32))) "${1:-reboot}" > /dev/kmsg
+fi
+# A reboot: WDT2 armed too, a backstop for whatever hangs from here to U-Boot's
+# bootcmd (a driver's shutdown, the reset itself, U-Boot before its A/B
+# script): nothing else is armed there, and the BMC stayed dead for half an
+# hour on the 1E8CB-uATX (REGRESSIONS 172). U-Boot's reimu_wdt stops it, an
+# A/B firmware's reimu-wdt2-off too. Control 0x13 (enable, reset, 1 MHz): bit
+# 7 clear, a WDT2 reset with it would boot the second flash.
+# REIMU_WDT2_SEC: another timeout (tests).
+if [ "${1:-reboot}" = reboot ]; then
+    sec=${REIMU_WDT2_SEC:-120}
+    devmem 0x1e78503c 32 $GOOD
+    devmem 0x1e785024 32 $((sec * 1000000))
+    devmem 0x1e785028 32 0x4755
+    devmem 0x1e78502c 32 0x13
+    printf '<5>reimu: WDT2 armed for %d s before the reboot (control 0x%08x)\n' $sec $(($(devmem 0x1e78502c 32))) > /dev/kmsg
+fi
 exit 0

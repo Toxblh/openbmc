@@ -765,6 +765,41 @@ def t_hang():
         b.stop()
 
 
+def t_wdt2reboot():
+    """bug 172: the 1E8CB-uATX hung on a reboot with every watchdog off (WDT1
+    only after U-Boot's saveenv, WDT2 never): the reboot arms WDT2 as a
+    backstop, U-Boot's reimu_wdt stops it. The reboot itself isn't done here,
+    as if it hung: WDT2 must reset the BMC. The environment and the hook from
+    this tree (the image's may be older): WDT2_HOOK=FILE, the default the repo's"""
+    img = fresh("wdt2reboot")
+    envf = os.path.join(HERE, "..", "..", "meta-ab64", "recipes-mcst", "reimu-ab", "files", "reimu-ab.env")
+    hook = os.environ.get("WDT2_HOOK") or os.path.join(HERE, "..", "..", "meta-ab64", "recipes-mcst", "reimu-ab", "files", "reimu-wdt-mask")
+    kv = {}
+    for line in open(envf):
+        if line.strip() and not line.startswith("#"):
+            n, _, v = line.rstrip("\n").partition(" ")
+            if n in ("reimu_ab", "reimu_wdt"):
+                kv[n] = v
+    set_env(img, **kv)
+    b = Bmc("wdt2reboot", img).start()
+    try:
+        check(b.wait_ssh(900), "up")
+        check(b.scp(hook, "/tmp/hook"), "the reboot hook copied")
+        n = len(b.console())
+        b.ssh("REIMU_WDT2_SEC=10 sh /tmp/hook reboot")
+        w = b.out("devmem 0x1e78502c 32").strip()
+        check(w.lower().endswith("13"), "the reboot hook armed WDT2 (control %s)" % w)
+        # no reboot follows (as if it hung): WDT1 is fed by systemd still, so
+        # only WDT2 can reset the BMC, in 10 s
+        check(b.wait_console(r"U-Boot 20", 45, n) is not None, "WDT2 reset the BMC (the reboot 'hung')")
+        check(b.wait_ssh(900), "up again")
+        w = b.out("devmem 0x1e78502c 32").strip()
+        check(w and not int(w, 16) & 1, "U-Boot's reimu_wdt stopped WDT2 (control %s)" % w)
+        check(not int(w, 16) & 0x80, "WDT2's second-flash boot bit clear (control %s)" % w)
+    finally:
+        b.stop()
+
+
 def spam_console(b, secs):
     """bytes on the BMC's console (a stray character, line noise) from power-on
     until U-Boot starts a kernel or SECS pass"""
@@ -1573,7 +1608,7 @@ def t_solcut():
 
 
 TESTS = [("boot", t_boot), ("memory", t_memory), ("regress", t_regress), ("update", t_update), ("ota", t_ota), ("settings", t_settings),
-         ("badkernel", t_badkernel), ("badrofs", t_badrofs), ("hang", t_hang), ("ubdelay", t_ubdelay), ("fallback", t_fallback),
+         ("badkernel", t_badkernel), ("badrofs", t_badrofs), ("hang", t_hang), ("wdt2reboot", t_wdt2reboot), ("ubdelay", t_ubdelay), ("fallback", t_fallback),
          ("fallcut", t_fallcut), ("flashfail", t_flashfail), ("solcut", t_solcut), ("restorecut", t_restorecut),
          ("restorecut-a", t_restorecut_a), ("stock", t_stock), ("remote", t_remote), ("remote-install", t_remote_install), ("pnsaddr", t_pnsaddr), ("wdt2boot", t_wdt2boot), ("backup", t_backup)]
 

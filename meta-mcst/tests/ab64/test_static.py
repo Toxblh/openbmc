@@ -655,6 +655,75 @@ def _(ctx):
     sub(ctx, PNSFLASH, "    mkdir -p $RUN; : > $RUN/chip-3byte\n", "    mkdir -p $RUN; : > $RUN/chip-3byte\n    echo 1e630000.spi > /sys/bus/platform/drivers/spi-aspeed-smc/unbind\n")
 
 
+ABENV = "meta-mcst/meta-ab64/recipes-mcst/reimu-ab/files/reimu-ab.env"
+WDTHOOK = "meta-mcst/meta-ab64/recipes-mcst/reimu-ab/files/reimu-wdt-mask"
+ABSCRIPT = "meta-mcst/meta-ab64/recipes-mcst/reimu-ab/files/reimu-ab"
+LOGSCONF = "meta-mcst/meta-ab64/recipes-mcst/reimu-logd/files/90-reimu-logs.conf"
+LOGD = os.path.join(ROOT, "meta-mcst/meta-ab64/recipes-mcst/reimu-logd/files")
+
+
+@check("S172", 172, "a watchdog from U-Boot's bootcmd to the next one: WDT1 armed before saveenv, WDT2 stopped there; the reboot arms WDT2 (bit 7 clear); reimu-ab boot brings an installed board's bootcmd up to date")
+def s172(ctx):
+    env = {l.split(" ", 1)[0]: l.split(" ", 1)[1].strip() for l in ctx.src(ABENV).splitlines() if l.strip() and not l.startswith("#") and " " in l}
+    ab, wdt = env.get("reimu_ab", ""), env.get("reimu_wdt", "")
+    first = ab.startswith("run reimu_wdt;") and ab.index("run reimu_wdt") < ab.index("saveenv")
+    wdt2off = "mw.l 1e78502c 0" in wdt
+    hook = ctx.src(WDTHOOK)
+    arms = re.search(r'if \[ "\$\{1:-reboot\}" = reboot \]; then.*?devmem 0x1e78502c 32 0x13', hook, re.S) is not None
+    refresh = "uboot_script" in ctx.src(ABSCRIPT) and re.search(r"uboot_nodelay\n    uboot_script\n\}", ctx.src(ABSCRIPT)) is not None
+    ok = first and wdt2off and arms and refresh
+    return ok, "WDT1 before saveenv %s, WDT2 stopped in U-Boot %s, armed at the reboot %s, bootcmd refreshed %s" % (first, wdt2off, arms, refresh)
+
+
+@mutant("S172", "WDT1 only after saveenv again")
+def _(ctx):
+    sub(ctx, ABENV, "reimu_ab run reimu_wdt; if test", "reimu_ab if test")
+
+
+@mutant("S172", "the reboot doesn't arm WDT2")
+def _(ctx):
+    sub(ctx, WDTHOOK, "    devmem 0x1e78502c 32 0x13\n", "")
+
+
+@mutant("S172", "an installed board keeps its old bootcmd")
+def _(ctx):
+    sub(ctx, ABSCRIPT, "    uboot_nodelay\n    uboot_script\n}", "    uboot_nodelay\n}")
+
+
+@check("S173", 173, "the journal goes to rsyslog (remote syslog): ForwardToSyslog=yes in reimu-logd's journald drop-in")
+def s173(ctx):
+    v = unit_get(ctx.src(LOGSCONF), "ForwardToSyslog")
+    return v == ["yes"], "ForwardToSyslog %s" % v
+
+
+@mutant("S173", "ForwardToSyslog=no (remote syslog gets nothing)")
+def _(ctx):
+    sub(ctx, LOGSCONF, "ForwardToSyslog=yes", "ForwardToSyslog=no")
+
+
+@check("S174", 174, "reimu-logd unit tests (ASan): the event log, the SNMPv2c trap decoded back field by field")
+def s174(ctx):
+    if not shutil.which("gcc") and not shutil.which("cc"):
+        raise Skip("no compiler")
+    w = os.path.join(TMP, "logd")
+    shutil.rmtree(w, ignore_errors=True)
+    shutil.copytree(LOGD, w)
+    if getattr(ctx, "logd_mutant", None):
+        f, old, new = ctx.logd_mutant
+        t = open(os.path.join(w, f)).read()
+        if old not in t:
+            raise Skip("mutant: %r not in %s" % (old, f))
+        open(os.path.join(w, f), "w").write(t.replace(old, new))
+    r = subprocess.run(["make", "-s", "-C", w, "test"], capture_output=True, text=True, timeout=600)
+    fails = [l.strip() for l in r.stdout.splitlines() if "FAIL" in l]
+    return r.returncode == 0 and not fails, "%s%s" % ((r.stdout.strip().splitlines() or [""])[-1][:120], ("; " + " | ".join(fails[:3])[:300]) if fails else "")
+
+
+@mutant("S174", "the trap's message OID wrong")
+def _(ctx):
+    ctx.logd_mutant = ("snmp-trap.c", "static const uint32_t OBMC_MSG[] = { 1, 3, 6, 1, 4, 1, 49871, 1, 0, 1, 4 };", "static const uint32_t OBMC_MSG[] = { 1, 3, 6, 1, 4, 1, 49871, 1, 0, 1, 5 };")
+
+
 FANDBB = "meta-mcst/meta-common/recipes-mcst/reimu-fand/reimu-fand_0.1.bb"
 FANDPATH = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.path"
 FANDPSVC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.service"

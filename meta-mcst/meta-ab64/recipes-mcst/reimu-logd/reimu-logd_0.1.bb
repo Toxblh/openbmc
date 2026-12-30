@@ -20,6 +20,8 @@ SRC_URI = " \
             file://rbuf.h \
             file://ev-core.c \
             file://ev-core.h \
+            file://snmp-trap.c \
+            file://snmp-trap.h \
             file://reimu-logd.service \
             file://reimu-diag \
             file://xyz.openbmc_project.Reimu.Logs.conf \

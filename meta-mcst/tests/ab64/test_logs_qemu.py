@@ -99,7 +99,9 @@ def t_journald(b):
             k, v = l.split("=", 1)
             last[k] = v
     print("    " + " ".join("%s=%s" % kv for kv in sorted(last.items())))
-    check(last.get("ForwardToSyslog") == "no", "ForwardToSyslog=no")
+    # to rsyslog: remote syslog (it writes nothing locally); bug 173
+    check(last.get("ForwardToSyslog") == "yes", "ForwardToSyslog=yes (remote syslog)")
+    check(b.ssh("ls /var/log/messages /var/log/syslog 2>/dev/null | grep .").returncode != 0, "rsyslog writes no local file")
     check(last.get("ForwardToWall") == "no", "ForwardToWall=no")
     check(last.get("Storage") == "volatile", "Storage=volatile (nothing to the NOR flash)")
     check(last.get("Compress") == "yes", "Compress=yes")

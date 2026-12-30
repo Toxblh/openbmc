@@ -1,6 +1,7 @@
 import { api, h, toast } from "../api.js";
 import { firmwareCard, getStatus } from "./firmware.js";
 import { overheatCard, overheatState } from "./overheat.js";
+import { accessData, usersCard, ldapCard, syslogCard, snmpCard } from "./access.js";
 
 let root, fwCard;
 
@@ -14,17 +15,17 @@ export async function mount(el) {
 
 async function render() {
   const fw = getStatus();
-  const [mgr, proto, ifaces, accounts, overheat] = await Promise.all([
+  const [mgr, proto, ifaces, acc, overheat] = await Promise.all([
     api.get("/redfish/v1/Managers/bmc").catch(() => null),
     api.get("/redfish/v1/Managers/bmc/NetworkProtocol").catch(() => null),
     api.collection("/redfish/v1/Managers/bmc/EthernetInterfaces").catch(() => []),
-    api.collection("/redfish/v1/AccountService/Accounts").catch(() => []),
+    accessData(),
     overheatState(),
   ]);
   if (!root) return;
   if (fwCard) fwCard.stop();
   fwCard = firmwareCard(mgr, rebootBmc, fw);
-  root.querySelector("#set-grid").replaceChildren(networkCard(proto, ifaces), timeCard(mgr, proto), usersCard(accounts), powerPolicyCard(), overheatCard(overheat, render), bmcCard(mgr), fwCard);
+  root.querySelector("#set-grid").replaceChildren(networkCard(proto, ifaces), timeCard(mgr, proto), usersCard(acc.accounts, render), ldapCard(acc.ldap, render), syslogCard(acc.syslog, render), snmpCard(acc.snmp, render), powerPolicyCard(), overheatCard(overheat, render), bmcCard(mgr), fwCard);
 }
 
 function networkCard(proto, ifaces) {
@@ -82,29 +83,6 @@ function timeCard(mgr, proto) {
     h("label", { class: "inline" }, enabled, "синхронизация по NTP"),
     field("NTP-серверы", servers),
     h("div", { class: "row end" }, setNow, save),
-  );
-}
-
-function usersCard(accounts) {
-  return h(
-    "div",
-    { class: "card" },
-    h("h3", {}, "Пользователи"),
-    h(
-      "table",
-      { class: "tbl" },
-      h("tbody", {}, accounts.map((a) => {
-        const btn = h("button", { class: "btn small" }, "Сменить пароль");
-        btn.addEventListener("click", () => {
-          const p1 = prompt(`Новый пароль для ${a.UserName}:`);
-          if (!p1) return;
-          if (prompt("Повторите пароль:") !== p1) return toast("Пароли не совпадают", "err");
-          patch(a["@odata.id"], { Password: p1 }, "Пароль изменён");
-        });
-        return h("tr", {}, h("td", {}, a.UserName), h("td", { class: "muted" }, a.RoleId), h("td", {}, a.Enabled ? "" : h("span", { class: "badge" }, "отключён")), h("td", { class: "row end" }, btn));
-      })),
-    ),
-    h("p", { class: "muted small" }, "Пароль VNC для KVM меняется командой vncpasswd в консоли BMC."),
   );
 }
 

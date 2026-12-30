@@ -56,12 +56,10 @@ DOCKER = os.environ.get("IPMI_DOCKER", "reimu")
 
 # key -> why the new firmware may do worse there (or differ) than the stock one
 KNOWN = {
-    "redfish.account.ldap": "LDAP/Kerberos removed from the A/B image for space (conscious)",
     "crawl./redfish/v1/Managers/bmc/EthernetInterfaces/eth1*": "no eth1: disabled in the device tree, bug 68",
-    "crawl./redfish/v1/AccountService/LDAP": "LDAP removed",
 }
 # keys that must pass on the new firmware, whatever the stock one does
-MUST = {"redfish.root", "redfish.auth.basic", "redfish.auth.bad_password", "redfish.session.login",
+MUST = {"redfish.account.ldap", "redfish.root", "redfish.auth.basic", "redfish.auth.bad_password", "redfish.session.login",
         "redfish.session.logout", "redfish.json.valid", "ipmi.c17.mc_info",
         "ipmi.bad_password", "stress.redfish.mem", "stress.redfish.alive", "stress.sessions.alive",
         "stress.concurrent", "stress.ipmi.alive", "stress.ipmi.mem", "update.junk.rejected",

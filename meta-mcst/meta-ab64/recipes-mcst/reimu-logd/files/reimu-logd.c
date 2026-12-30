@@ -47,6 +47,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <syslog.h>
 
 #include <systemd/sd-bus.h>
@@ -54,6 +56,7 @@
 #include <systemd/sd-journal.h>
 
 #include "ev-core.h"
+#include "snmp-trap.h"
 #include "rbuf.h"
 #include "reimu-journal.h"
 
@@ -242,6 +245,108 @@ static int journal_open(void)
     return 0;
 }
 
+/* ------------------------------------------------------------------ SNMP
+ * The events (warning and worse, as the event log takes them) as SNMPv2c
+ * traps to the destinations phosphor-snmp keeps (Redfish/D-Bus,
+ * /xyz/openbmc_project/network/snmp/manager/N: Address, Port); the trap that
+ * phosphor-dbus-monitor would send, which isn't in the image (REGRESSIONS 174) */
+#define SNMP_MAX 8
+static struct
+{
+    char addr[64];
+    unsigned port;
+} s_snmp[SNMP_MAX];
+static int s_nsnmp;
+static int64_t s_snmp_at = -1000; /* mono(): seconds */
+static uint32_t s_snmp_id;
+
+static void snmp_refresh(int64_t now)
+{
+    if (!s_bus || now - s_snmp_at < 30) return; /* a destination added in the web UI: in 30 s */
+    s_snmp_at = now;
+    s_nsnmp = 0;
+    sd_bus_message *m = NULL;
+    if (sd_bus_call_method(s_bus, "xyz.openbmc_project.Network.SNMP", "/xyz/openbmc_project/network/snmp/manager",
+                           "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", NULL, &m, "") < 0)
+        return;
+    /* a{oa{sa{sv}}} */
+    if (sd_bus_message_enter_container(m, 'a', "{oa{sa{sv}}}") > 0)
+        while (sd_bus_message_enter_container(m, 'e', "oa{sa{sv}}") > 0)
+        {
+            const char *path;
+            char addr[64] = "";
+            unsigned port = 162;
+            sd_bus_message_read(m, "o", &path);
+            sd_bus_message_enter_container(m, 'a', "{sa{sv}}");
+            while (sd_bus_message_enter_container(m, 'e', "sa{sv}") > 0)
+            {
+                const char *iface;
+                sd_bus_message_read(m, "s", &iface);
+                sd_bus_message_enter_container(m, 'a', "{sv}");
+                while (sd_bus_message_enter_container(m, 'e', "sv") > 0)
+                {
+                    const char *name, *sv;
+                    uint16_t q;
+                    sd_bus_message_read(m, "s", &name);
+                    if (!strcmp(name, "Address") && sd_bus_message_enter_container(m, 'v', "s") > 0)
+                    {
+                        sd_bus_message_read(m, "s", &sv);
+                        snprintf(addr, sizeof(addr), "%s", sv);
+                        sd_bus_message_exit_container(m);
+                    }
+                    else if (!strcmp(name, "Port") && sd_bus_message_enter_container(m, 'v', "q") > 0)
+                    {
+                        sd_bus_message_read(m, "q", &q);
+                        port = q ? q : 162;
+                        sd_bus_message_exit_container(m);
+                    }
+                    else sd_bus_message_skip(m, "v");
+                    sd_bus_message_exit_container(m);
+                }
+                sd_bus_message_exit_container(m);
+                sd_bus_message_exit_container(m);
+            }
+            sd_bus_message_exit_container(m);
+            sd_bus_message_exit_container(m);
+            if (addr[0] && s_nsnmp < SNMP_MAX)
+            {
+                snprintf(s_snmp[s_nsnmp].addr, sizeof(s_snmp[0].addr), "%s", addr);
+                s_snmp[s_nsnmp++].port = port;
+            }
+        }
+    sd_bus_message_unref(m);
+}
+
+static void snmp_send(int64_t now, time_t when, int prio, const char *id, const char *msg)
+{
+    snmp_refresh(now);
+    if (!s_nsnmp) return;
+    char text[EV_LINE_MAX + 80];
+    snprintf(text, sizeof(text), "%s: %s", id, msg);
+    uint8_t pkt[1500];
+    /* sysUpTime: hundredths of a second since the BMC booted (mono() is this
+     * daemon's own clock) */
+    struct timespec bt;
+    clock_gettime(CLOCK_BOOTTIME, &bt);
+    uint32_t up = (uint32_t)(bt.tv_sec * 100 + bt.tv_nsec / 10000000);
+    size_t n = snmp_trap_v2c(pkt, sizeof(pkt), "public", up, ++s_snmp_id, (uint64_t)when * 1000, prio, text);
+    if (!n) return;
+    for (int i = 0; i < s_nsnmp; i++)
+    {
+        char port[8];
+        snprintf(port, sizeof(port), "%u", s_snmp[i].port);
+        struct addrinfo hint = { .ai_socktype = SOCK_DGRAM }, *ai = NULL;
+        if (getaddrinfo(s_snmp[i].addr, port, &hint, &ai) || !ai) continue;
+        int fd = socket(ai->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd >= 0)
+        {
+            sendto(fd, pkt, n, MSG_DONTWAIT, ai->ai_addr, ai->ai_addrlen);
+            close(fd);
+        }
+        freeaddrinfo(ai);
+    }
+}
+
 static int is_critical(int prio, const char *id, const char *msg)
 {
     if (prio <= 2) return 1;
@@ -274,7 +379,8 @@ static void journal_read(void)
             s_cursor_dirty = 1;
         }
         if (prio > 6) continue;
-        ev_add(&E, now, (time_t)(usec / 1000000), prio, id, atoi(pids), msg, is_critical(prio, id, msg));
+        if (ev_add(&E, now, (time_t)(usec / 1000000), prio, id, atoi(pids), msg, is_critical(prio, id, msg)) && prio <= 4)
+            snmp_send(now, (time_t)(usec / 1000000), prio, id, msg);
     }
 }
 
