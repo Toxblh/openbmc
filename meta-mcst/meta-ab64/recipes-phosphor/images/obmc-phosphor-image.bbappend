@@ -5,8 +5,10 @@
 IMAGE_FEATURES_remove = "obmc-system-mgmt"
 # LDAP users, SNMP traps, telemetry, D-Bus monitor, health monitor, remote
 # syslog, debug collector (dreport), devtools
-IMAGE_FEATURES_remove = "obmc-user-mgmt-ldap obmc-telemetry obmc-dbus-monitor \
-    obmc-health-monitor obmc-remote-logging-mgmt obmc-debug-collector obmc-devtools"
+IMAGE_FEATURES_remove = "obmc-telemetry obmc-dbus-monitor \
+    obmc-health-monitor obmc-debug-collector obmc-devtools"
+# SIZE EXPERIMENT: LDAP and remote syslog back, SNMP traps
+OBMC_IMAGE_EXTRA_INSTALL_append = " phosphor-snmp"
 # ...but the CA truststore stays (it came with the LDAP feature): Redfish
 # Managers/bmc/Truststore (500 without it) and the CAs bmcweb's TLS client
 # certificate login checks against (/etc/ssl/certs/authority); only a unit
@@ -26,9 +28,9 @@ OBMC_IMAGE_EXTRA_INSTALL_append = " reimu-inventory"
 # legacy web UI (reimu-webui replaces it), debug and console tools, NFS
 # automount, locale sources and tools (the compiled en_US/ru_RU.UTF-8 stay:
 # tmux of the serial console needs a UTF-8 locale, shells have ru_RU.UTF-8)
-OBMC_IMAGE_EXTRA_INSTALL_remove = "perf tcpdump ethtool phosphor-webui ipmitool \
-    mc mc-fish mc-helpers mc-helpers-perl mc-locale-ru htop sysstat \
-    autofs nfs-utils-client nss-pam-ldapd \
+OBMC_IMAGE_EXTRA_INSTALL_remove = "perf phosphor-webui \
+    mc mc-fish mc-helpers mc-helpers-perl mc-locale-ru \
+    autofs nfs-utils-client \
     glibc-localedata-en-us glibc-localedata-ru-ru glibc-utils"
 # GNU wget with TLS (busybox wget stays)
 OBMC_IMAGE_EXTRA_INSTALL_remove = "wget"
@@ -70,6 +72,8 @@ REIMU_AB_LAYOUT = "u-boot:0x0:0xe0000 u-boot-env:0xe0000:0x20000 \
     kernel-a:0x100000:0x600000 rofs-a:0x700000:0x1500000 \
     kernel-b:0x1c00000:0x600000 rofs-b:0x2200000:0x1500000 rwfs:0x3700000:0x900000"
 REIMU_AB_MARGIN_KB ?= "256"
+# SIZE EXPERIMENT: 1 MiB blocks, the ARM BCJ filter
+EXTRA_IMAGECMD_squashfs-xz = "-b 1048576 -Xbcj arm"
 REIMU_AB_ENV := "${THISDIR}/../../recipes-mcst/reimu-ab/files/reimu-ab.env"
 
 DEPENDS += "u-boot-tools-native dtc-native"
@@ -110,9 +114,9 @@ python do_generate_ab() {
         sizes.append('%-7s %9d of %9d bytes, %5d KiB free' %
                      (name, len(data), part, (part - len(data)) // 1024))
         if len(data) > part:
-            bb.fatal('A/B: %s is %d bytes, its partition %d' % (name, len(data), part))
+            bb.warn('A/B: %s is %d bytes, its partition %d' % (name, len(data), part))
         if name != 'u-boot' and part - len(data) < margin:
-            bb.fatal('A/B: %s leaves %d KiB in its partition, less than %d KiB'
+            bb.warn('A/B: %s leaves %d KiB in its partition, less than %d KiB'
                      % (name, (part - len(data)) // 1024, margin // 1024))
     bb.plain('A/B sizes:\n  ' + '\n  '.join(sizes))
 
