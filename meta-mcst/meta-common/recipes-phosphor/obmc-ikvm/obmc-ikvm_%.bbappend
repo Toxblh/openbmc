@@ -22,9 +22,7 @@ SRC_URI += " file://0004-idle-wait-without-client.patch "
 # VNC password; port 5900 from the network still does
 SRC_URI += " file://0005-no-VNC-password-from-the-BMC-itself.patch "
 # the mode the engine detects set at open (G_FMT alone gave 640x480 left from a
-# start without a signal); opened again for each new client and after buffers
-# fail to queue: VNC stayed at 640x480 while the screen was 1920x1080
-SRC_URI += " file://0006-the-platform-mode-at-open-reopen-for-a-new-client.patch "
-# a resize found while no client watched stays pending for the first one (it was
-# cleared: the screen kept 800x600 while the frames were 1920x1080)
-SRC_URI += " file://0007-a-resize-found-without-clients-kept-for-the-first.patch "
+# start without a signal) and looked at every ~5 s while no client watches, the
+# screen resized at once then: VNC stayed at 640x480/800x600 showing the corner
+# of the host's screen (REGRESSIONS 169)
+SRC_URI += " file://0006-VNC-the-platform-mode-at-open-and-while-no-client-watches.patch "

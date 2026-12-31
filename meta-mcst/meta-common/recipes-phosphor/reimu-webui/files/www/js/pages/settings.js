@@ -38,7 +38,9 @@ function networkCard(proto, ifaces) {
     h("h3", {}, "Сеть"),
     field("Имя хоста", host),
     h("div", { class: "row end" }, saveHost),
-    ...ifaces.map((i) => {
+    // the kernel's IPv6-in-IPv4 tunnel (sit0) and the like: no settings of a
+    // network port, phosphor-networkd lists them anyway
+    ...ifaces.filter((i) => !/^(sit|ip6tnl|tunl|gre|lo$)/.test(i.Id || "")).map((i) => {
       const dhcp = h("input", { type: "checkbox", checked: !!(i.DHCPv4 && i.DHCPv4.DHCPEnabled) });
       const st = (i.IPv4StaticAddresses && i.IPv4StaticAddresses[0]) || (i.IPv4Addresses && i.IPv4Addresses[0]) || {};
       const addr = h("input", { value: st.Address || "", placeholder: "192.168.0.10" });

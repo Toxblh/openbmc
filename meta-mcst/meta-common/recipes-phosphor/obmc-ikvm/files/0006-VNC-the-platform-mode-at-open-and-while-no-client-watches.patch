@@ -1,0 +1,138 @@
+diff --git a/ikvm_manager.cpp b/ikvm_manager.cpp
+index d56110d..f016c3a 100644
+--- a/ikvm_manager.cpp
++++ b/ikvm_manager.cpp
+@@ -17,10 +17,13 @@ void Manager::run()
+ {
+     std::thread run(serverThread, this);
+ 
++    unsigned idle = 0;
+     while (continueExecuting)
+     {
++        bool probed = false;
+         if (server.wantsFrame())
+         {
++            idle = 0;
+             video.start();
+             video.getFrame();
+             server.sendFrame();
+@@ -28,9 +31,12 @@ void Manager::run()
+         else
+         {
+             video.stop();
++            // the mode looked at every ~5 s (the idle loop waits 0.25 s), so
++            // the next client is told the right size at once
++            probed = ++idle % 20 == 1 && video.probe();
+         }
+ 
+-        if (video.needsResize())
++        if (probed || video.needsResize())
+         {
+             videoDone = false;
+             waitServer();
+diff --git a/ikvm_server.cpp b/ikvm_server.cpp
+index 22fefb7..a49d9ca 100644
+--- a/ikvm_server.cpp
++++ b/ikvm_server.cpp
+@@ -98,7 +98,8 @@ Server::~Server()
+ 
+ void Server::resize()
+ {
+-    if (frameCounter > video.getFrameRate())
++    // no client: nobody to give time to resize, the screen takes the size now
++    if (!server->clientHead || frameCounter > video.getFrameRate())
+     {
+         doResize();
+     }
+@@ -237,7 +238,12 @@ enum rfbNewClientAction Server::newClient(rfbClientPtr cl)
+     cl->clientFramebufferUpdateRequestHook = clientFramebufferUpdateRequest;
+     if (!server->numClients++)
+     {
+-        server->pendingResize = false;
++        // a resize found while nobody watched stays pending: cleared here,
++        // the screen kept the size it was made with while the frames were
++        // the platform's
++        server->pendingResize =
++            server->server->width != (int)server->video.getWidth() ||
++            server->server->height != (int)server->video.getHeight();
+         server->frameCounter = 0;
+     }
+     server->input.setClients(server->numClients);
+diff --git a/ikvm_video.cpp b/ikvm_video.cpp
+index 6a5aa6c..48d56ff 100644
+--- a/ikvm_video.cpp
++++ b/ikvm_video.cpp
+@@ -191,6 +191,38 @@ bool Video::needsResize()
+     return false;
+ }
+ 
++// No client: the device is closed and nothing learns of a mode change; the
++// first client was told the old size (800x600, this class's default) and saw
++// the corner of a 1024x768 or 1920x1080 screen. A short look, now and then:
++// true when the size changed (width, height set)
++bool Video::probe()
++{
++    if (fd >= 0)
++    {
++        return false;
++    }
++    int f = open(path.c_str(), O_RDWR | O_NONBLOCK);
++    if (f < 0)
++    {
++        return false;
++    }
++    v4l2_dv_timings timings;
++    memset(&timings, 0, sizeof(v4l2_dv_timings));
++    int rc = ioctl(f, VIDIOC_QUERY_DV_TIMINGS, &timings);
++    close(f);
++    if (rc < 0 || !timings.bt.width || !timings.bt.height ||
++        (timings.bt.width == width && timings.bt.height == height))
++    {
++        return false;
++    }
++    log<level::INFO>("The platform's mode changed while no client watched",
++                     entry("WIDTH=%d", timings.bt.width),
++                     entry("HEIGHT=%d", timings.bt.height));
++    width = timings.bt.width;
++    height = timings.bt.height;
++    return true;
++}
++
+ void Video::resize()
+ {
+     int rc;
+@@ -423,6 +455,20 @@ void Video::start()
+             xyz::openbmc_project::Common::File::Open::PATH(path.c_str()));
+     }
+ 
++    // the platform's mode as the engine detects it now, set before the
++    // format is read: G_FMT alone gave what the driver last had (640x480
++    // after a start without a signal, or another user's), and VNC stayed at
++    // it while the screen was 1920x1080 (as reimu-kvm does it)
++    {
++        v4l2_dv_timings timings;
++        memset(&timings, 0, sizeof(v4l2_dv_timings));
++        if (ioctl(fd, VIDIOC_QUERY_DV_TIMINGS, &timings) == 0 &&
++            timings.bt.width && timings.bt.height)
++        {
++            ioctl(fd, VIDIOC_S_DV_TIMINGS, &timings);
++        }
++    }
++
+     memset(&fmt, 0, sizeof(v4l2_format));
+     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+     rc = ioctl(fd, VIDIOC_G_FMT, &fmt);
+diff --git a/ikvm_video.hpp b/ikvm_video.hpp
+index fb8c5da..3fc0c96 100644
+--- a/ikvm_video.hpp
++++ b/ikvm_video.hpp
+@@ -50,6 +50,9 @@ class Video
+     void start();
+     /* @brief Stops streaming from the video device */
+     void stop();
++    /* @brief No client (the device closed): the platform's mode looked at;
++     *        true when the size changed */
++    bool probe();
+     /* @brief Restarts streaming from the video device */
+     void restart()
+     {

@@ -40,6 +40,8 @@ await ctx.route(`${ORIGIN}/**`, async (route) => {
   if (p === "/redfish/v1/AccountService/Accounts") return json({ Members: Object.keys(accounts).map((k) => ({ "@odata.id": k })) });
   if (accounts[p]) return json(accounts[p]);
   if (p === "/redfish/v1/AccountService") return json(svc);
+  if (p === "/redfish/v1/Managers/bmc/EthernetInterfaces") return json({ Members: [{ "@odata.id": "/redfish/v1/Managers/bmc/EthernetInterfaces/eth0" }, { "@odata.id": "/redfish/v1/Managers/bmc/EthernetInterfaces/sit0" }] });
+  if (p.startsWith("/redfish/v1/Managers/bmc/EthernetInterfaces/")) return json({ Id: p.split("/").pop(), MACAddress: "98:a7:b0:00:00:01", DHCPv4: { DHCPEnabled: true }, IPv4Addresses: [], IPv4StaticAddresses: [] });
   if (p === "/xyz/openbmc_project/logging/config/remote") return json({ data: { Address: "", Port: 0 } });
   if (p === "/xyz/openbmc_project/network/snmp/manager/enumerate") return json({ data: snmp });
   const f = path.join(WWW, p === "/" ? "index.html" : p);
@@ -54,6 +56,10 @@ await page.goto(ORIGIN + "/#/settings");
 await page.locator("#app:not(.hidden)").waitFor({ timeout: 15000 });
 await page.waitForSelector("#ldap-card", { timeout: 15000 });
 const last = () => sent[sent.length - 1] || {};
+
+// the network card: ports, not the kernel's tunnel (sit0)
+const netText = await page.evaluate(() => document.getElementById("set-grid").textContent);
+check(/eth0/.test(netText) && !/sit0/.test(netText), "network: eth0 shown, sit0 not");
 
 // users
 const users = page.locator("#users-card");
