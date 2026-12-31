@@ -769,7 +769,13 @@ RESTART_UNITS = [
     "xyz.openbmc_project.Chassis.Buttons", "phosphor-button-handler", "obmc-fru-fault-monitor",
     "phosphor-systemd-target-monitor", "xyz.openbmc_project.FruDevice", "rngd",
     "triggerhappy", "systemd-networkd"]
-KILL3 = r"""u="$1"; for i in 1 2 3; do p=$(systemctl show -p MainPID --value "$u"); [ "$p" -gt 0 ] && kill -9 $p
+# a socket-activated daemon stopped with what it Requires= (phosphor-ipmi-net@eth0
+# when phosphor-ipmi-host was killed before it) waits for its first packet:
+# started as that packet would, then killed (CI: "inactive, NRestarts 0" while
+# IPMI answered; REGRESSIONS 177)
+KILL3 = r"""u="$1"; s=${u%.service}.socket
+[ "$(systemctl show -p MainPID --value "$u")" = 0 ] && systemctl -q is-active "$s" && systemctl start "$u"
+for i in 1 2 3; do p=$(systemctl show -p MainPID --value "$u"); [ "$p" -gt 0 ] && kill -9 $p
 t=0; while [ $t -lt 25 ]; do sleep 1; t=$((t+1)); q=$(systemctl show -p MainPID --value "$u"); [ "$q" -gt 0 ] && [ "$q" != "$p" ] && break; done; done
 t=0; while [ $t -lt 60 ] && [ "$(systemctl is-active "$u")" != active ]; do sleep 1; t=$((t+1)); done
 echo $(systemctl is-active "$u") $(systemctl show -p NRestarts --value "$u")"""
