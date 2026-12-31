@@ -64,6 +64,8 @@ async function answer(route, req) {
   return route.fulfill({ status: 200, contentType: MIME[path.extname(f)] || "application/octet-stream", body: fs.readFileSync(f) });
 }
 const page = await ctx.newPage();
+// STUB_CPU_SLOW=N: the browser's CPU N times slower, as on a loaded CI runner (REGRESSIONS 177)
+if (process.env.STUB_CPU_SLOW) await (await ctx.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: +process.env.STUB_CPU_SLOW });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("dialog", (d) => d.accept(d.type() === "prompt" ? "Newpass1" : undefined));
@@ -71,10 +73,14 @@ await page.goto(ORIGIN + "/#/settings");
 await page.locator("#app:not(.hidden)").waitFor({ timeout: 15000 });
 await page.waitForSelector("#ldap-card", { timeout: 15000 });
 const last = () => sent[sent.length - 1] || {};
+// an action: its k requests, the page redrawn after it (every card replaced:
+// a field filled before the redraw came was wiped, CI), then a quiet network
 async function act(fn, k = 1) {
-  const n = sent.length, end = Date.now() + 20000;
+  const n = sent.length, end = Date.now() + 30000;
+  await page.evaluate(() => document.querySelectorAll("#set-grid > *").forEach((e) => (e.dataset.old = "1")));
   await fn();
   while (sent.length < n + k && Date.now() < end) await page.waitForTimeout(50);
+  while (Date.now() < end && !(await page.evaluate(() => !document.querySelector("#set-grid > [data-old]") && !!document.querySelector("#set-grid > .card")))) await page.waitForTimeout(50);
   for (let quiet = 0; quiet < 4 && Date.now() < end; ) {
     await page.waitForTimeout(100);
     quiet = pending ? 0 : quiet + 1;
