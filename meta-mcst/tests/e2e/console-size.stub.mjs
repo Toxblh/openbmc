@@ -42,7 +42,12 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || un
 async function open(w, h, prefs = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: "ru-RU" });
   await ctx.addInitScript((p) => localStorage.setItem("reimu-console", JSON.stringify(Object.assign({ mode: "term", keys: false }, p))), prefs);
+  // STUB_RAF_MS=N: each animation frame N ms late (xterm draws its rows on one: on
+  // a loaded CI runner the rows came after the cursor report the test waits for)
+  if (process.env.STUB_RAF_MS) await ctx.addInitScript((ms) => { window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), ms); }, +process.env.STUB_RAF_MS);
   const page = await ctx.newPage();
+  // STUB_CPU_SLOW=N: the browser's CPU N times slower, as on a loaded CI runner (REGRESSIONS 177)
+  if (process.env.STUB_CPU_SLOW) await (await ctx.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: +process.env.STUB_CPU_SLOW });
   const s = { ctx, page, ws: {}, tx: { 0: "", 1: "" }, all: { 0: "", 1: "" }, onTx: null, errors: [] };
   page.on("pageerror", (e) => s.errors.push(e.stack || e.message));
   await page.route(`${ORIGIN}/**`, (route) => {
@@ -98,6 +103,17 @@ async function grid(s, n = 0) {
   return { rows: c.row, cols: c.col };
 }
 const rowsText = (page) => page.$$eval(".xterm-rows > div", (r) => r.map((d) => d.textContent.replace(/ /g, " ").replace(/\s+$/, "")));
+// xterm draws its rows on an animation frame, after the parser (and the cursor
+// report a test waits for): read them until ok, at most ms (CI, REGRESSIONS 177)
+async function rowsUntil(page, ok, ms = 5000) {
+  const end = Date.now() + ms;
+  let t = await rowsText(page);
+  while (!ok(t) && Date.now() < end) {
+    await sleep(50);
+    t = await rowsText(page);
+  }
+  return t;
+}
 const metrics = (page) => page.evaluate(() => {
   const scr = document.querySelector(".xterm-screen").getBoundingClientRect(), wrap = document.querySelector(".console-term:not(.hidden)");
   const b = wrap.getBoundingClientRect();
@@ -121,7 +137,7 @@ const metrics = (page) => page.evaluate(() => {
   // what zsh does: it counts 80 columns, goes up one row and redraws the prompt
   emit(s, 0, "\x1b[2J\x1b[H% " + "x".repeat(98));
   await cpr(s, 0, "\x1b[1A\rP ");
-  let t = await rowsText(page);
+  let t = await rowsUntil(page, (r) => r[0] === "P " + "x".repeat(78) && r[1] === "x".repeat(20));
   check(t[0] === "P " + "x".repeat(78) && t[1] === "x".repeat(20), `a program's reposition lands where it counted (row 1 ${JSON.stringify(t[0].slice(0, 12))}, ${t[0].length} long; row 2 ${t[1].length} long)`);
 
   // the window changes: never a word to the host
@@ -273,7 +289,7 @@ if (pyte && has("zsh")) {
     await sleep(300);
     await quiet(z.log);
     await sleep(300);
-    const d = diff(await rowsText(page), ref(z.log));
+    const want = ref(z.log), d = diff(await rowsUntil(page, (r) => diff(r, want).length === 0), want);
     check(d.length === 0, `real zsh, 80 columns: ${what}: the screen as the host drew it${d.length ? `\n     ${d.length} rows differ: ${d.slice(0, 3).join("\n     ")}` : ""}`);
   };
   await same("the prompt");
@@ -324,7 +340,7 @@ if (pyte && has("vim")) {
       await sleep(300);
       await quiet(v.log);
       await sleep(300);
-      const d = diff(await rowsText(s.page), ref(v.log));
+      const want = ref(v.log), d = diff(await rowsUntil(s.page, (r) => diff(r, want).length === 0), want);
       check(d.length === 0, `real vim ${w}x${h}: ${what}: the screen as the host drew it${d.length ? `\n     ${d.length} rows differ: ${d.slice(0, 2).join("\n     ")}` : ""}`);
     }
     await s.page.keyboard.type(":q!");
