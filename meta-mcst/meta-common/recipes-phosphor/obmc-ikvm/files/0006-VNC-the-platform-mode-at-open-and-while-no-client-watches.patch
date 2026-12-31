@@ -59,10 +59,10 @@ index 22fefb7..a49d9ca 100644
      }
      server->input.setClients(server->numClients);
 diff --git a/ikvm_video.cpp b/ikvm_video.cpp
-index 6a5aa6c..48d56ff 100644
+index 6a5aa6c..628d74c 100644
 --- a/ikvm_video.cpp
 +++ b/ikvm_video.cpp
-@@ -191,6 +191,38 @@ bool Video::needsResize()
+@@ -191,6 +191,39 @@ bool Video::needsResize()
      return false;
  }
  
@@ -90,18 +90,19 @@ index 6a5aa6c..48d56ff 100644
 +    {
 +        return false;
 +    }
++    // copies: the fields of the packed struct can't bind to entry()'s refs
++    unsigned w = timings.bt.width, h = timings.bt.height;
 +    log<level::INFO>("The platform's mode changed while no client watched",
-+                     entry("WIDTH=%d", timings.bt.width),
-+                     entry("HEIGHT=%d", timings.bt.height));
-+    width = timings.bt.width;
-+    height = timings.bt.height;
++                     entry("WIDTH=%u", w), entry("HEIGHT=%u", h));
++    width = w;
++    height = h;
 +    return true;
 +}
 +
  void Video::resize()
  {
      int rc;
-@@ -423,6 +455,20 @@ void Video::start()
+@@ -423,6 +456,20 @@ void Video::start()
              xyz::openbmc_project::Common::File::Open::PATH(path.c_str()));
      }
  
