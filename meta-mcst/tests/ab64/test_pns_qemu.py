@@ -814,6 +814,15 @@ def t_sidecar(b):
         put(b, data, "%s/%s.bin" % (SC, name))
     # a release of another board as shipped: pns.bin + pns.bin.sha256
     b.sh("cd %s && cp other.bin foreign.bin && sha256sum foreign.bin > foreign.bin.sha256 && gzip orig.bin" % SC)
+    # a file made, then the clock 30 days ahead (as QEMU's 1970 set to now
+    # later), /tmp cleaned, the clock back: the file still there (REGRESSIONS 177)
+    rc, o = b.sh(": > %s/.aged; d=$(date +%%s); date -s @$((d + 2592000)) >/dev/null || { echo clock not set; exit 1; }; "
+                 "systemd-tmpfiles --clean; "
+                 # back, not below the uptime (the kernel refuses it; QEMU's clock starts at 0)
+                 "t=$(($(date +%%s) - 2592000)); u=$(cut -d. -f1 /proc/uptime); [ $t -gt $u ] || t=$((u + 1)); "
+                 "date -s @$t >/dev/null || { echo clock not back; exit 1; }; "
+                 "[ -e %s/.aged ] && echo kept || echo gone" % (SC, SC))
+    check(rc == 0 and o.strip().splitlines()[-1:] == ["kept"], "the test's files outlive systemd-tmpfiles-clean (%s)" % o.strip())
     # (/tmp is RAM: the chip-sized ones gzipped)
 
     # --- not a restore
@@ -1072,6 +1081,12 @@ if __name__ == "__main__":
         try:
             print("== boot (%s)" % gname, flush=True)
             wait_booted(b)
+            # QEMU's clock reads 1970 until it is set: a file the test puts in
+            # /tmp before that looks 56 years old afterwards, and
+            # systemd-tmpfiles-clean (15 min after boot, /tmp 10 days) removed
+            # one not read since (CI pns.sidecar: /tmp/sc/other.bin "не
+            # найден"; REGRESSIONS 177): the test's files out of its reach
+            b.sh("mkdir -p /run/tmpfiles.d && printf 'x %s\\nx /tmp/*.bin\\nx /tmp/*.log\\n' > /run/tmpfiles.d/reimu-test.conf" % SC)
             for name, fn in tests:
                 print("== " + name, flush=True)
                 t = time.time()
