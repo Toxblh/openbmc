@@ -40,8 +40,12 @@ await ctx.route(`${ORIGIN}/**`, async (route) => {
   if (p === "/redfish/v1/AccountService/Accounts") return json({ Members: Object.keys(accounts).map((k) => ({ "@odata.id": k })) });
   if (accounts[p]) return json(accounts[p]);
   if (p === "/redfish/v1/AccountService") return json(svc);
+  // the view: what the overview shows, no DHCP/gateway/origin of eth0, no DateTime
+  if (p === "/xyz/openbmc_project/reimu/view/live") return json({ data: { Json: JSON.stringify({ static: "h1", power: "On", eth0: { MACAddress: "98:a7:b0:00:00:01", LinkStatus: "LinkUp" } }) } });
+  if (p === "/xyz/openbmc_project/reimu/view/static") return json({ data: { Json: JSON.stringify({ hash: "h1", bmc: { FirmwareVersion: "reimu-test" } }) } });
+  if (p === "/redfish/v1/Managers/bmc") return json({ Id: "bmc", FirmwareVersion: "reimu-test", DateTime: "2026-12-31T05:00:00+00:00" });
   if (p === "/redfish/v1/Managers/bmc/EthernetInterfaces") return json({ Members: [{ "@odata.id": "/redfish/v1/Managers/bmc/EthernetInterfaces/eth0" }, { "@odata.id": "/redfish/v1/Managers/bmc/EthernetInterfaces/sit0" }] });
-  if (p.startsWith("/redfish/v1/Managers/bmc/EthernetInterfaces/")) return json({ Id: p.split("/").pop(), MACAddress: "98:a7:b0:00:00:01", DHCPv4: { DHCPEnabled: true }, IPv4Addresses: [], IPv4StaticAddresses: [] });
+  if (p.startsWith("/redfish/v1/Managers/bmc/EthernetInterfaces/")) return json({ Id: p.split("/").pop(), MACAddress: "98:a7:b0:00:00:01", DHCPv4: { DHCPEnabled: true }, IPv4Addresses: [{ Address: "192.168.10.79", SubnetMask: "255.255.255.0", Gateway: "192.168.10.1", AddressOrigin: "DHCP" }], IPv4StaticAddresses: [] });
   if (p === "/xyz/openbmc_project/logging/config/remote") return json({ data: { Address: "", Port: 0 } });
   if (p === "/xyz/openbmc_project/network/snmp/manager/enumerate") return json({ data: snmp });
   const f = path.join(WWW, p === "/" ? "index.html" : p);
@@ -60,6 +64,12 @@ const last = () => sent[sent.length - 1] || {};
 // the network card: ports, not the kernel's tunnel (sit0)
 const netText = await page.evaluate(() => document.getElementById("set-grid").textContent);
 check(/eth0/.test(netText) && !/sit0/.test(netText), "network: eth0 shown, sit0 not");
+// bug 176: the network and the time from bmcweb, not from the view (which has
+// neither DHCP nor the address's origin nor the manager's DateTime)
+check(/192\.168\.10\.79\/255\.255\.255\.0 \(DHCP\)/.test(netText), `network: the address and its origin (${(netText.match(/Сейчас:[^А-Я]*/) || [""])[0]})`);
+const dhcpOn = await page.evaluate(() => [...document.querySelectorAll("#set-grid label.inline")].find((l) => /DHCP/.test(l.textContent))?.querySelector("input")?.checked);
+check(dhcpOn === true, `network: DHCP shown on for a DHCP port (${dhcpOn})`);
+check(/2026-12-31 05:00:00/.test(netText), "time: the BMC's DateTime shown");
 
 // users
 const users = page.locator("#users-card");

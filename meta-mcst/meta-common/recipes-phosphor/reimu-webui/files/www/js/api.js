@@ -73,7 +73,10 @@ async function viewNow() {
 }
 async function viewOrGet(url, opts) {
   const fresh = view.pending || (view.live && Date.now() - view.at < VIEW_TTL);
-  if (view.ok && VIEWED.test(url) && (fresh || !LAZY.has(url))) {
+  // opts.direct: bmcweb's own answer; the view has what the pages show, not
+  // all a resource holds (no DHCP, gateway or address origin of eth0, no
+  // DateTime of the manager: the settings showed DHCP off on a DHCP port)
+  if (!(opts && opts.direct) && view.ok && VIEWED.test(url) && (fresh || !LAZY.has(url))) {
     try {
       await viewNow();
       const r = fromView(url, view.live, view.stat);
@@ -137,7 +140,7 @@ export const api = {
     // the same GET asked again while it is on its way (the map and the cards of
     // a page, the power chip and a page): one request, its answer to both (an
     // answer is read, not changed)
-    const key = url + (opts && opts.noAuthEvent ? " noauth" : "");
+    const key = url + (opts && opts.noAuthEvent ? " noauth" : "") + (opts && opts.direct ? " direct" : "");
     const pre = prefetched.get(key);
     if (pre) {
       prefetched.delete(key);
@@ -187,10 +190,10 @@ export const api = {
 
   // Fetches a Redfish collection with all members expanded (no $expand
   // support in this bmcweb).
-  async collection(url) {
-    const col = await this.get(url);
+  async collection(url, opts) {
+    const col = await this.get(url, opts);
     const members = col.Members || [];
-    return Promise.all(members.map((m) => this.get(m["@odata.id"]).catch(() => null))).then((r) => r.filter(Boolean));
+    return Promise.all(members.map((m) => this.get(m["@odata.id"], opts).catch(() => null))).then((r) => r.filter(Boolean));
   },
 
   websocket(path) {

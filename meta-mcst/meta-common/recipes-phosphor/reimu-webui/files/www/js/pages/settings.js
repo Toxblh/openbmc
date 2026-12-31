@@ -16,9 +16,10 @@ export async function mount(el) {
 async function render() {
   const fw = getStatus();
   const [mgr, proto, ifaces, acc, overheat] = await Promise.all([
-    api.get("/redfish/v1/Managers/bmc").catch(() => null),
+    // what is edited here comes from bmcweb itself, not the view (REGRESSIONS 176)
+    api.get("/redfish/v1/Managers/bmc", { direct: true }).catch(() => null),
     api.get("/redfish/v1/Managers/bmc/NetworkProtocol").catch(() => null),
-    api.collection("/redfish/v1/Managers/bmc/EthernetInterfaces").catch(() => []),
+    api.collection("/redfish/v1/Managers/bmc/EthernetInterfaces", { direct: true }).catch(() => []),
     accessData(),
     overheatState(),
   ]);
