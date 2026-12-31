@@ -1071,8 +1071,15 @@ def t_wdt2boot():
         check(False, "an A/B image (ab.mtd or remote-install.mtd)")
         return
     img = fresh("wdt2boot", src)
-    boot = env_of(img).get("bootcmd", "")
-    set_env(img, bootcmd="mw.l 1e785024 1c9c380; mw.l 1e785028 4755; mw.l 1e78502c 13; " + boot)
+    env = env_of(img)
+    # WDT2 armed (30 s) right before bootm: a board whose U-Boot arms it with
+    # an environment from before REGRESSIONS 172, whose reimu_wdt didn't stop
+    # it (this one's does: armed at the start of bootcmd, U-Boot stops it, the
+    # kernel finds it off and says nothing; REGRESSIONS 177)
+    arm = "mw.l 1e785024 1c9c380; mw.l 1e785028 4755; mw.l 1e78502c 13"
+    wdt = env.get("reimu_wdt", "")
+    check("mw.l 1e78502c 0" in wdt, "U-Boot's reimu_wdt stops WDT2 (%s)" % wdt)
+    set_env(img, reimu_wdt=wdt.replace("mw.l 1e78502c 0", arm) if "mw.l 1e78502c 0" in wdt else (wdt + "; " + arm).lstrip("; "))
     b = Bmc("wdt2boot", img).start()
     try:
         check(b.wait_ssh(500), "up")

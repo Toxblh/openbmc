@@ -343,6 +343,30 @@ static int start_job(sd_bus_message *m, const char *what, char *const args[])
  * meanwhile. A job just ending, in its ExecStopPost, is waited for as in
  * start_job. */
 #define JOB_RUNNING_MSG "Идёт операция с флешем ПНС: загрузка и удаление образа возможны после её окончания"
+/* the job wrote its result (ok, failed, interrupted) and its process is
+ * still there: its EXIT trap (the flash back to the host, the chip's reset)
+ * runs after the state file says so. A new job before its first state line
+ * leaves the old result there, whose process is gone. */
+static int job_exiting(void)
+{
+    char p[256];
+    size_t n;
+    path_of(p, sizeof(p), RUN, "state.json");
+    char *st = slurp(p, 64 * 1024, &n);
+    int r = 0;
+    if (st && !strstr(st, "\"state\":\"running\""))
+    {
+        char *pp = strstr(st, "\"pid\":");
+        int pid = pp ? atoi(pp + 6) : 0;
+        r = pid > 0 && kill(pid, 0) == 0;
+    }
+    free(st);
+    return r;
+}
+
+/* a job in its unit; one that has ended (its unit deactivating: ExecStopPost;
+ * or its result written, its process ending) is waited for, up to 20 s: an
+ * upload right after the result was refused as busy (REGRESSIONS 177) */
 static int job_running(void)
 {
     char *ask[] = { "/bin/systemctl", "is-active", "reimu-pns-job", NULL };
@@ -350,8 +374,9 @@ static int job_running(void)
     for (int i = 0;; i++)
     {
         run_tool(ask, state, sizeof(state));
-        if (strcmp(state, "deactivating") || i >= 20) break;
-        sleep(1);
+        int ending = !strcmp(state, "deactivating") || (!strcmp(state, "active") && job_exiting());
+        if (!ending || i >= 100) break;
+        usleep(200 * 1000);
     }
     return strcmp(state, "inactive") && strcmp(state, "failed") && strcmp(state, "unknown");
 }

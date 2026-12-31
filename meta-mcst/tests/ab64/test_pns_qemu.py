@@ -601,6 +601,17 @@ def t_web(b):
     r = pf_call("Run", "write", "upload")
     s = pf_wait(t0, 300)
     check(s.get("state") == "failed" and b.chip() == orig, "its write fails in the tool too, chip unchanged")
+    # a job's result is in its state file before its process ends (its EXIT
+    # trap: the flash back to the host, the chip's reset): an upload then is
+    # not refused as "busy" but waits for the end (CI pns.web: the refused
+    # upload left the other board's image, written next; REGRESSIONS 177)
+    b.sh("cat > /tmp/fakejob <<'EOF'\n"
+         "printf '{\"job\":\"write\",\"state\":\"failed\",\"pid\":%d,\"message\":\"fake\"}\\n' $$ > /run/reimu-pns/state.json\n"
+         "sleep 4\nEOF\n"
+         "systemd-run --unit=reimu-pns-job --collect sh /tmp/fakejob; sleep 1")
+    t1 = time.time()
+    r = pf_call("Upload", 0, base64.b64encode(new[:4096]).decode())
+    check(r.get("ok") and time.time() - t1 > 1, "an upload while the finished job still exits: waits for it, not refused (%s, %.1f s)" % (r.get("message"), time.time() - t1))
     r = pf_upload(new)
     c = r.get("check", {})
     check(r.get("ok") and c.get("image", {}).get("board") == "uatx_445" and c.get("covers") == [0, len(new)],

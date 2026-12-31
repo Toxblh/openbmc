@@ -67,7 +67,11 @@ for (const p of ["/xyz/openbmc_project/reimu/sensors", "/xyz/openbmc_project/rei
   "/xyz/openbmc_project/reimu/overheat", "/xyz/openbmc_project/reimu/pns", "/xyz/openbmc_project/led/groups/enclosure_identify"]) {
   const mine = fromView(p, live, stat), theirs = await rf(p);
   const keys = (x) => Object.keys((x && x.data) || {}).sort().join(",");
-  const top = (x) => { try { return Object.keys(JSON.parse(x.data.Json)).sort().join(","); } catch (e) { return JSON.stringify(x && x.data); } };
+  // reimu-fand's settle_left / full_left exist only while it settles (a power-on,
+  // the PNS's start) or runs at full: the view's copy and bmcweb's answer, a
+  // moment apart, may be on both sides of their end (CI hoston, REGRESSIONS 177)
+  const transient = new Set(["settle_left", "full_left"]);
+  const top = (x) => { try { return Object.keys(JSON.parse(x.data.Json)).filter((k) => !transient.has(k)).sort().join(","); } catch (e) { return JSON.stringify(x && x.data); } };
   check(mine && theirs && keys(mine) === keys(theirs) && (mine.data.Json === undefined || top(mine) === top(theirs)), `${p}: the same properties and document fields`);
 }
 console.log(`  the view: ${Math.round(vl.ms + vs.ms)} ms in 2 requests; bmcweb: ${Math.round(rfMs)} ms in its requests, one after another`);

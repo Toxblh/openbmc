@@ -66,7 +66,7 @@ MUST = {"redfish.account.ldap", "redfish.root", "redfish.auth.basic", "redfish.a
         "update.static.not_staged", "update.flash_unchanged", "update.alive", "host.bt.dev",
         "host.ipmid.active", "host.dbus", "restart.redfish", "restart.ipmi", "restart.login",
         "restart.ipmi_chassis", "restart.sol", "crashcheck.stop_job_ignored", "crashcheck.segv",
-        "crashcheck.abrt", "crashcheck.stray_kill", "networkd.no_abort", "networkd.address", "reset.back", "reset.redfish", "reset.ipmi", "crashes"}
+        "crashcheck.abrt", "crashcheck.stray_kill", "networkd.no_abort", "networkd.address", "networkd.wait_online_once", "reset.back", "reset.redfish", "reset.ipmi", "crashes"}
 
 R = {}       # image -> key -> (ok, detail)   ok: True / False / None (information)
 CUR = None   # image being tested
@@ -958,6 +958,13 @@ def g_networkd(b):
     rec("networkd.no_abort", n1 == n0, "networkd core dumps during 25 restarts: %d %s" % (n1 - n0, a[:90]))
     ip = b.out("ip -4 -o addr show eth0 | grep -o 'inet [0-9.]*'").strip()
     rec("networkd.address", "10.0.2." in ip and b.ssh("true").returncode == 0 and wait_redfish(60), "eth0 %s, ssh and Redfish answer" % ip)
+    # wait-online Requires= networkd: each restart above restarted it; it runs
+    # at the boot only (a run later could time out and stay failed: CI
+    # restart.failed_units, REGRESSIONS 177)
+    runs = b.out("journalctl --no-pager -b -o cat _PID=1 UNIT=systemd-networkd-wait-online.service "
+                 "| grep -cE '^(Finished|Failed to start) Wait for Network' ; true").strip()
+    st = b.out("systemctl is-failed systemd-networkd-wait-online; true").strip()
+    rec("networkd.wait_online_once", runs == "1" and st != "failed", "wait-online runs in this boot: %s, now %s" % (runs, st))
 
 
 def g_crashcheck(b):

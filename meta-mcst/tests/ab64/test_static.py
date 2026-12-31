@@ -724,6 +724,38 @@ def _(ctx):
     ctx.logd_mutant = ("snmp-trap.c", "static const uint32_t OBMC_MSG[] = { 1, 3, 6, 1, 4, 1, 49871, 1, 0, 1, 4 };", "static const uint32_t OBMC_MSG[] = { 1, 3, 6, 1, 4, 1, 49871, 1, 0, 1, 5 };")
 
 
+RUNALL = "meta-mcst/tests/ab64/run-all.py"
+
+
+def runall_copied(ra):
+    """the repo paths run-all.py copies into a run (its `what`), relative to the tree"""
+    consts = dict(re.findall(r'^([A-Z0-9_]+) = "(meta-[^"]*)"', ra, re.M))
+    m = re.search(r'what = "([^"]+)" % \(([^)]*)\)', ra)
+    if not m:
+        return []
+    return (m.group(1) % tuple(consts.get(n.strip(), "?") for n in m.group(2).split(","))).split()
+
+
+@check("S177", 177, "every repo file a QEMU test opens by its own path (HERE/../..) is in run-all.py's copy of the tree (CI runs the tests from that copy: bugs 162, 177)")
+def s177(ctx):
+    copied = runall_copied(ctx.src(RUNALL))
+    need = set()
+    d = os.path.join(ROOT, "meta-mcst/tests/ab64")
+    for f in sorted(os.listdir(d)):
+        if not f.endswith("_qemu.py"):
+            continue
+        for m in re.finditer(r'os\.path\.join\(HERE, "\.\.", "\.\.",((?:\s*"[^"]+",?)+)\)', ctx.src("meta-mcst/tests/ab64/" + f)):
+            need.add("meta-mcst/" + "/".join(re.findall(r'"([^"]+)"', m.group(1))))
+    missing = sorted(r for r in need if not any(r == c or r.startswith(c + "/") for c in copied))
+    seen = any(r.endswith("/reimu-wdt-mask") for r in need)
+    return bool(copied) and seen and not missing, "%d paths, copied %s, missing %s" % (len(need), len(copied), missing or "none")
+
+
+@mutant("S177", "bug 177: the reboot hook and U-Boot's script not copied")
+def _(ctx):
+    sub(ctx, RUNALL, " meta-mcst/%s meta-mcst/%s\" % (WWW, HWMON_TESTS, ROFS_HOOK, AB_ENV, WDT2_HOOK)", "\" % (WWW, HWMON_TESTS, ROFS_HOOK)")
+
+
 FANDBB = "meta-mcst/meta-common/recipes-mcst/reimu-fand/reimu-fand_0.1.bb"
 FANDPATH = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.path"
 FANDPSVC = "meta-mcst/meta-common/recipes-mcst/reimu-fand/files/reimu-fand-board.service"
